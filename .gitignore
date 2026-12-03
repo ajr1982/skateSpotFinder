@@ -9,3 +9,6 @@ coverage/
 *.db-shm
 .env.*
 !.env.example
+server/data/
+playwright-report/
+test-results/

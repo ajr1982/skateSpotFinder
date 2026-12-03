@@ -17,12 +17,20 @@ All run from the repo root (npm workspaces).
 - `npm test`: Vitest across all packages (projects: `shared`, `server`, `client`)
   - one package: `npx vitest run --project server`
   - one file or test: `npx vitest run server/src/app.test.ts -t "health"`
-- `npm run e2e`: Playwright smoke test (not added yet; planned for milestone 2)
+- `npm run e2e`: Playwright smoke test in `e2e/` (Chromium; starts Vite on :5174 and mocks `/api` with `page.route`, so no server or upstream calls). First run needs `npx playwright install chromium`.
 - `npm run build`: production build of the client (Vite)
 
-CI (`.github/workflows/ci.yml`) runs format:check, lint, typecheck (incl. root `vitest.config.ts`), test and build on pushes to master and on PRs.
+CI (`.github/workflows/ci.yml`) runs format:check, lint, typecheck (incl. root config files and `e2e/`), test and build, plus a separate e2e job, on pushes to master and on PRs.
 
-`@skate/shared` is imported as TypeScript source (no build step). Server routes are built in `buildApp()` (`server/src/app.ts`) and tested with `app.inject()`.
+## Architecture notes
+
+- `@skate/shared` is imported as TypeScript source (no build step). It holds the API types and the pure helpers that both sides need (e.g. `isWithinSpanLimit`).
+- `buildApp({ db, fetch, now })` (`server/src/app.ts`) takes its side effects as arguments. Route tests use `createTestApp()` from `server/src/test-helpers.ts`, which gives an in-memory DB, a `vi.fn` fetch and an advanceable clock, plus `app.inject()`. Don't mock modules or the network.
+- Upstream calls go through `server/src/upstream/` (`fetchJson` adds the User-Agent and timeout) and are wrapped in `createCache()` (`server/src/cache.ts`): SQLite read-through, stale-on-error, and dedupe of concurrent requests.
+- The cache stores normalised data. Bump `SPOTS_CACHE_VERSION` in `server/src/routes/spots.ts` whenever `normalizeOverpass` output changes.
+- Real OSM tagging is messy: most skateparks are `leisure=pitch` + `sport=skateboard`, and `sport=skateboard` also matches shops. Check changes against real Overpass output, not just fixtures.
+- Client: `App.tsx` owns the Leaflet map instance and bounds. `useSpots` (`client/src/spots.ts`) debounces bounds into TanStack Query. Leaflet isn't unit-tested (jsdom), only via e2e, so keep logic in plain functions and components outside `MapView`.
+- The spots list is the keyboard and screen-reader equivalent of the markers. Keep both in sync when adding spot features.
 
 ## Conventions
 
