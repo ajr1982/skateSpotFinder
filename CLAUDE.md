@@ -20,7 +20,7 @@ All run from the repo root (npm workspaces).
 - `npm run e2e`: Playwright smoke test (not added yet; planned for milestone 2)
 - `npm run build`: production build of the client (Vite)
 
-CI (`.github/workflows/ci.yml`) runs format:check, lint, typecheck (incl. root `vitest.config.ts`), test and build on pushes to main and on PRs.
+CI (`.github/workflows/ci.yml`) runs format:check, lint, typecheck (incl. root `vitest.config.ts`), test and build on pushes to master and on PRs.
 
 `@skate/shared` is imported as TypeScript source (no build step). Server routes are built in `buildApp()` (`server/src/app.ts`) and tested with `app.inject()`.
 
