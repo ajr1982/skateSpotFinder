@@ -65,3 +65,6 @@ export interface GeocodeResponse {
 export interface ApiError {
   error: string;
 }
+
+export * from './weather.js';
+export * from './score.js';

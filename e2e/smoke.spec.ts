@@ -1,8 +1,17 @@
 import { expect, test, type Page } from '@playwright/test';
-import type { GeocodeResponse, Spot, SpotsResponse } from '@skate/shared';
+import type {
+  GeocodeResponse,
+  Spot,
+  SpotsResponse,
+  WeatherHour,
+  WeatherResponse,
+} from '@skate/shared';
+
+const HOUR_MS = 60 * 60 * 1000;
 
 // Fixture spots are placed around the centre of whatever area is requested, named after
-// the city it falls in, so the test can tell which area the app asked for.
+// the city it falls in, so the test can tell which area the app asked for. The skatepark is
+// 0.03° west, which puts it in a different 0.1° weather cell from the plaza.
 function fixtureSpots(bbox: string): Spot[] {
   const [minLon, minLat, maxLon, maxLat] = bbox.split(',').map(Number) as [
     number,
@@ -20,10 +29,26 @@ function fixtureSpots(bbox: string): Spot[] {
       name: `${city} Skatepark`,
       kind: 'park',
       lat: lat + 0.002,
-      lon: lon + 0.002,
+      lon: lon - 0.03,
       tags: {},
     },
   ];
+}
+
+/** Hourly weather around the real current time: dry, or raining now and for the next few hours. */
+function fixtureWeather(lat: number, lon: number, raining: boolean): WeatherResponse {
+  const currentHour = Math.floor(Date.now() / HOUR_MS) * HOUR_MS;
+  const hours: WeatherHour[] = [];
+  for (let offset = -30; offset <= 48; offset++) {
+    hours.push({
+      time: currentHour + offset * HOUR_MS,
+      temperatureC: 15,
+      precipitationMm: raining && offset >= 0 && offset <= 3 ? 2 : 0,
+      windKmh: 10,
+      humidityPct: 60,
+    });
+  }
+  return { lat, lon, hours, fetchedAt: new Date().toISOString(), stale: false };
 }
 
 async function mockApi(page: Page) {
@@ -38,6 +63,14 @@ async function mockApi(page: Page) {
       stale: false,
     };
     return route.fulfill({ json: body });
+  });
+
+  // The western weather cell (the skatepark's) is raining; the plaza's cell is dry.
+  await page.route('**/api/weather?*', (route) => {
+    const params = new URL(route.request().url()).searchParams;
+    const lat = Number(params.get('lat'));
+    const lon = Number(params.get('lon'));
+    return route.fulfill({ json: fixtureWeather(lat, lon, lon <= -0.15) });
   });
 
   await page.route('**/api/geocode?*', (route) => {
@@ -57,33 +90,46 @@ async function mockApi(page: Page) {
   });
 }
 
-test('shows spots on the map and in the list, and moves to a searched place', async ({ page }) => {
+test('scores spots, lists the best first, and moves to a searched place', async ({ page }) => {
   await mockApi(page);
   await page.goto('/');
 
   const spotsPanel = page.getByRole('region', { name: 'Spots in view' });
   await expect(page.locator('.leaflet-container')).toBeVisible();
-  await expect(spotsPanel.getByRole('status')).toHaveText('2 spots in view.');
-  await expect(spotsPanel.getByRole('button', { name: 'London Plaza, Street spot' })).toBeVisible();
-  await expect(page.locator('path.leaflet-interactive')).toHaveCount(2);
+  await expect(spotsPanel.getByRole('status')).toHaveText('2 spots in view, 1 good to skate now.');
+
+  // Best first: the dry plaza (Go) above the rained-on skatepark (No).
+  const items = spotsPanel.getByRole('listitem');
+  await expect(items.nth(0).getByRole('button')).toHaveAccessibleName(
+    'Go: London Plaza, Street spot. Dry for 24h+, light wind',
+  );
+  await expect(items.nth(1).getByRole('button')).toHaveAccessibleName(
+    'No: London Skatepark, Skate park. Raining now',
+  );
+
+  // Markers show the score as a symbol as well as a colour.
+  await expect(page.locator('.spot-marker')).toHaveCount(2);
+  await expect(page.locator('.spot-marker.score-badge--go')).toHaveText('✓');
+  await expect(page.locator('.spot-marker.score-badge--no')).toHaveText('✕');
 
   await page.getByLabel('Search for a town or city').fill('Brighton');
   await page.getByRole('button', { name: 'Search' }).click();
   await page.getByRole('button', { name: 'Brighton, England, United Kingdom' }).click();
 
-  await expect(
-    spotsPanel.getByRole('button', { name: 'Brighton Skatepark, Skate park' }),
-  ).toBeVisible();
+  const brightonPark = spotsPanel.getByRole('button', { name: /Brighton Skatepark, Skate park/ });
+  // Wait for Brighton's weather, so the popup has a score to show.
+  await expect(brightonPark).toHaveAccessibleName(/^No: /);
   await expect(page.getByRole('heading', { name: 'Spots in view' })).toBeFocused();
 
-  await spotsPanel.getByRole('button', { name: 'Brighton Skatepark, Skate park' }).click();
+  await brightonPark.click();
   await expect(page.locator('.leaflet-popup')).toContainText('Brighton Skatepark');
+  await expect(page.locator('.leaflet-popup')).toContainText('No Raining now');
 });
 
 test('asks the user to zoom in when the view is too large', async ({ page }) => {
   await mockApi(page);
   await page.goto('/');
-  await expect(page.getByText('2 spots in view.')).toBeVisible();
+  await expect(page.getByText(/^2 spots in view/)).toBeVisible();
 
   for (let i = 0; i < 4; i++) {
     await page.getByRole('button', { name: 'Zoom out' }).click();

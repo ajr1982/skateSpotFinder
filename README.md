@@ -2,7 +2,7 @@
 
 A map of skate parks and street spots near you, each with a live "should I skate?" score based on current and recent weather. Installable as a PWA. Built with free, keyless APIs (OpenStreetMap Overpass, Open-Meteo).
 
-> Status: milestone 2 (map and spots) complete. You can search for a town or use your location, and see skate spots from OpenStreetMap on the map and in a keyboard-friendly list. Weather scoring comes next (see `SPEC.md`).
+> Status: milestone 3 (weather and scoring) complete. Search for a town or use your location to see skate spots from OpenStreetMap. Each spot gets a **Go / Maybe / Wait / No** score with a short reason (e.g. "Dry for 5h, light wind"), on the map and in a keyboard-friendly list sorted best first. Spot details and the best-time forecast come next (see `SPEC.md`).
 
 ## Run it locally
 
@@ -36,7 +36,7 @@ CI runs all of these on every push to `master` and on pull requests (GitHub Acti
 
 - `client/`: Vite + React + TypeScript, TanStack Query, Leaflet via react-leaflet
 - `server/`: Fastify + TypeScript, SQLite via better-sqlite3
-- `shared/`: API types and small pure helpers used by both (and later the scoring function)
+- `shared/`: API types, small pure helpers used by both, and the scoring function
 - `e2e/`: Playwright smoke test
 
 ## How spot data flows
@@ -47,6 +47,26 @@ CI runs all of these on every push to `master` and on pull requests (GitHub Acti
 4. If Overpass fails, the server serves the expired copy with `stale: true` (the UI says so), or a 502 with a readable message if it has nothing cached.
 
 Place search works the same way through `GET /api/geocode?q=…` (Open-Meteo geocoding, cached for 7 days).
+
+## How a spot is scored
+
+`scoreSpot` (`shared/src/score.ts`) starts at 100 and subtracts a penalty per rule. Every threshold is a named constant at the top of the file.
+
+| Rule                                 | Penalty                                     |
+| ------------------------------------ | ------------------------------------------- |
+| Raining now (≥ 0.1 mm this hour)     | −70                                         |
+| Rain in the next 2 h (≥ 0.1 mm)      | −40                                         |
+| Still wet from rain in the past 24 h | up to −60, fading to 0 over the drying time |
+| Wind over 25 / 35 / 50 km/h          | −10 / −30 / −50                             |
+| Below 5 °C / below 2 °C (ice risk)   | −10 / −40                                   |
+| Above 28 °C / above 32 °C            | −10 / −30                                   |
+
+- **Drying time** depends on surface: concrete and paving 2 h, asphalt 3 h, wood 6 h, unknown 3 h. It is ×1.5 when humidity is over 85% and ×2 after 5 mm or more of rain.
+- **Indoor** spots always score 100. **Covered** spots skip the rain and wet rules, but wind and temperature still count.
+- **Labels:** 75+ Go, 50+ Maybe, 25+ Wait, otherwise No.
+- **The reason** is the biggest penalty's text, or "Dry for Nh" plus a wind word when nothing applies.
+
+Weather comes from `GET /api/weather?lat=&lon=`. The server snaps coordinates to a 0.1° cell, fetches the past day and next 7 days of hourly data from Open-Meteo, and caches it for 30 minutes in the same SQLite cache as spots. The client makes one request per cell in view (nearby spots share one), and re-scores every 5 minutes so scores move on as the hours pass.
 
 ## Decisions and trade-offs
 
@@ -65,3 +85,10 @@ Place search works the same way through `GET /api/geocode?q=…` (Open-Meteo geo
 - **Location only on request.** The "Use my location" button asks for permission when pressed, never on page load, which is less intrusive and passes Lighthouse's best-practices audit.
 - **A list as well as the map.** Map markers can't be reached with a keyboard, so the "Spots in view" list offers the same spots and actions. After a place search, focus moves to that list.
 - **E2E with a mocked `/api`.** The Playwright smoke test runs the real client in Chromium but serves fixture JSON for `/api`, so it never depends on (or loads) Overpass and Open-Meteo. The server side is covered by its own route tests.
+- **Scoring lives in `shared/` and is pure.** `scoreSpot` takes the hours, the current time and the spot's tags, and does no I/O and never reads the clock. That makes every rule testable with plain inputs, including edge cases like gaps, duplicates and unsorted hours. The client scores locally, so moving the clock forward needs no new request, and the server could score with the same code later (e.g. for notifications).
+- **One threshold for "rain".** Raining now, rain soon and "still wet" all start at 0.1 mm. With separate thresholds, drizzle scored "Raining now" while it fell but a perfect 100 the moment the hour ended, and all-day drizzle scored "Wait" as if it would clear. Real London weather showed the second problem.
+- **Rain is shifted back an hour on the server.** Open-Meteo's precipitation at 14:00 is the rain that fell from 13:00 to 14:00, while temperature and wind are readings at 14:00. `normalizeOpenMeteo` moves rain onto the hour it fell in, so every `WeatherHour` means "the hour starting at `time`" and the scorer never has to know. Without this, "Raining now" lagged by an hour.
+- **The list doesn't move under your focus.** Rows are sorted best first, but while focus is inside the list they keep their order, so weather arriving can't make Tab skip spots. The status message also waits until all weather has loaded before saying how many spots are good, so a screen reader doesn't announce a partial count.
+- **The scorer cleans its input.** It sorts the hours, drops duplicates, and treats non-finite values as missing, so a gap in the data can't turn rain 3 h away into "rain soon". It also never claims "Dry for 24h+" unless the data actually covers 24 h.
+- **Weather cells of 0.1° (about 11 km).** This is close to the forecast model's own resolution, so nearby spots share one request and one cache entry with no loss of accuracy.
+- **Markers show a symbol as well as a colour** (✓ ~ ‖ ✕, ⌂ for indoor), so the score isn't conveyed by colour alone. They are HTML badges (`divIcon`), so there are no image files to bundle.

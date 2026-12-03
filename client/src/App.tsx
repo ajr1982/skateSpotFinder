@@ -5,11 +5,15 @@ import { LocateButton } from './LocateButton';
 import { MapView, type SpotSelection } from './MapView';
 import { moveMap } from './motion';
 import { PlaceSearch } from './PlaceSearch';
+import { scoreSpots, useWeatherByCell } from './scoring';
 import { SpotList } from './SpotList';
 import { spotsInView, spotsStatus, useSpots } from './spots';
+import { useNow } from './useNow';
 
 const PLACE_ZOOM = 14;
 const LOCATION_ZOOM = 15;
+// Scores change by the hour; re-scoring every 5 minutes keeps them current without a reload.
+const RESCORE_INTERVAL_MS = 5 * 60 * 1000;
 
 export function App() {
   const [map, setMap] = useState<LeafletMap | null>(null);
@@ -24,12 +28,27 @@ export function App() {
     [allSpots, bounds],
   );
 
+  // Weather is only fetched for the cells of spots actually in view.
+  const weather = useWeatherByCell(visible);
+  const cells = [...weather.values()];
+  const now = useNow(RESCORE_INTERVAL_MS);
+  // Markers cover every loaded spot, so they're already there when the map is panned (off-screen
+  // ones show "?" until their weather loads). The list and status cover only the spots in view.
+  const scoredAll = scoreSpots(allSpots ?? [], weather, now);
+  const visibleIds = new Set(visible.map((spot) => spot.id));
+  const scored = scoredAll.filter((s) => visibleIds.has(s.spot.id));
+
   const status = spotsStatus({
     tooLarge: spotsQuery.tooLarge,
     isError: spotsQuery.isError,
     errorMessage: spotsQuery.error?.message,
     data: spotsQuery.data,
     visibleCount: visible.length,
+    scoredCount: scored.filter((s) => s.result).length,
+    goCount: scored.filter((s) => s.result?.label === 'Go').length,
+    weatherPending: cells.some((cell) => cell.isPending),
+    weatherFailed: cells.some((cell) => !cell.isPending && !cell.data),
+    weatherStale: cells.some((cell) => cell.data?.stale),
   });
 
   const handleMapReady = useCallback((instance: LeafletMap) => setMap(instance), []);
@@ -64,7 +83,7 @@ export function App() {
 
       <main className="main">
         <MapView
-          spots={allSpots ?? []}
+          spots={scoredAll}
           selection={selection}
           onBoundsChange={setBounds}
           onMapReady={handleMapReady}
@@ -82,7 +101,7 @@ export function App() {
               Retry
             </button>
           )}
-          <SpotList spots={visible} onSelect={handleSpot} />
+          <SpotList spots={scored} onSelect={handleSpot} />
         </section>
       </main>
     </div>

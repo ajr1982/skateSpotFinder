@@ -4,6 +4,7 @@ import { createCache } from './cache.js';
 import type { Db } from './db.js';
 import { registerGeocodeRoute } from './routes/geocode.js';
 import { registerSpotsRoute } from './routes/spots.js';
+import { registerWeatherRoute } from './routes/weather.js';
 import type { Fetch } from './upstream/http.js';
 
 /**
@@ -24,6 +25,7 @@ export function buildApp(deps: AppDeps, options: FastifyServerOptions = {}): Fas
   app.get('/api/health', async (): Promise<HealthResponse> => ({ status: 'ok' }));
   registerSpotsRoute(app, cached, deps.fetch);
   registerGeocodeRoute(app, cached, deps.fetch);
+  registerWeatherRoute(app, cached, deps.fetch);
 
   return app;
 }

@@ -34,6 +34,15 @@ export interface SpotsStatusInput {
   errorMessage?: string;
   data?: SpotsResponse;
   visibleCount: number;
+  /** How many visible spots have a score, and how many of those are Go. */
+  scoredCount?: number;
+  goCount?: number;
+  /** Weather for some visible spots is still loading: hold the Go count until it's all in. */
+  weatherPending?: boolean;
+  /** Weather for some visible spots couldn't be loaded. */
+  weatherFailed?: boolean;
+  /** True if any weather shown came from an expired cache entry. */
+  weatherStale?: boolean;
 }
 
 /** The single sentence announced in the status region. */
@@ -43,20 +52,54 @@ export function spotsStatus({
   errorMessage,
   data,
   visibleCount,
+  scoredCount = 0,
+  goCount = 0,
+  weatherPending = false,
+  weatherFailed = false,
+  weatherStale = false,
 }: SpotsStatusInput): string {
   if (tooLarge) return 'Zoom in to see spots.';
   if (isError) return errorMessage ?? 'Could not load spots.';
   if (!data) return 'Loading spots…';
 
-  const count =
-    visibleCount === 0
-      ? 'No spots in view. Try moving the map or searching another place.'
-      : `${visibleCount} ${visibleCount === 1 ? 'spot' : 'spots'} in view.`;
-  if (!data.stale) return count;
+  if (visibleCount === 0) {
+    return withNotes('No spots in view. Try moving the map or searching another place.', data, {});
+  }
 
-  const time = new Date(data.fetchedAt).toLocaleString(undefined, {
-    dateStyle: 'medium',
-    timeStyle: 'short',
+  const spots = `${visibleCount} ${visibleCount === 1 ? 'spot' : 'spots'} in view`;
+  // A partial count would be wrong ("none good" while some spots are still loading) and would
+  // be re-announced as each weather cell arrives, so wait for all of it.
+  const good = weatherPending
+    ? ', checking weather…'
+    : scoredCount === 0
+      ? ''
+      : goCount === 0
+        ? ', none good to skate right now'
+        : `, ${goCount} good to skate now`;
+  const sentence = weatherPending ? `${spots}${good}` : `${spots}${good}.`;
+  return withNotes(sentence, data, {
+    weatherFailed: !weatherPending && weatherFailed,
+    weatherStale,
   });
-  return `${count} Live data is unavailable, showing data saved ${time}.`;
+}
+
+function withNotes(
+  sentence: string,
+  data: SpotsResponse,
+  {
+    weatherFailed = false,
+    weatherStale = false,
+  }: { weatherFailed?: boolean; weatherStale?: boolean },
+): string {
+  const notes = [sentence];
+  if (data.stale) {
+    const time = new Date(data.fetchedAt).toLocaleString(undefined, {
+      dateStyle: 'medium',
+      timeStyle: 'short',
+    });
+    notes.push(`Live data is unavailable, showing data saved ${time}.`);
+  }
+  if (weatherFailed) notes.push('Weather is unavailable right now for some spots.');
+  if (weatherStale) notes.push('Weather may be out of date.');
+  return notes.join(' ');
 }

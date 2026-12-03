@@ -1,14 +1,17 @@
 import { useEffect, useRef } from 'react';
-import { CircleMarker, MapContainer, Popup, TileLayer, useMap, useMapEvents } from 'react-leaflet';
-import type {
-  LatLngBounds,
-  LatLngBoundsExpression,
-  CircleMarker as LeafletCircleMarker,
-  Map as LeafletMap,
+import { MapContainer, Marker, Popup, TileLayer, useMap, useMapEvents } from 'react-leaflet';
+import {
+  divIcon,
+  type DivIcon,
+  type LatLngBounds,
+  type LatLngBoundsExpression,
+  type Map as LeafletMap,
+  type Marker as LeafletMarker,
 } from 'leaflet';
-import type { BBox, Spot } from '@skate/shared';
+import type { BBox } from '@skate/shared';
 import { kindLabel } from './SpotList';
 import { moveMap, prefersReducedMotion } from './motion';
+import { scoreDisplay, type ScoredSpot, type Tone } from './scoring';
 
 export const DEFAULT_CENTER: [number, number] = [51.5074, -0.1278]; // London
 export const DEFAULT_ZOOM = 13;
@@ -29,7 +32,7 @@ export interface SpotSelection {
 }
 
 interface MapViewProps {
-  spots: Spot[];
+  spots: ScoredSpot[];
   selection: SpotSelection | null;
   onBoundsChange: (bounds: BBox) => void;
   onMapReady: (map: LeafletMap) => void;
@@ -68,8 +71,10 @@ function MapSetup({ onReady }: { onReady: (map: LeafletMap) => void }) {
     const container = map.getContainer();
     container.setAttribute('role', 'region');
     container.setAttribute('aria-label', MAP_LABEL);
-    // The marker SVG is unlabelled noise to screen readers; the spots list carries the same content.
+    // Markers are unlabelled noise to screen readers; the spots list carries the same content.
     map.getPane('overlayPane')?.setAttribute('aria-hidden', 'true');
+    // Safe only because markers use keyboard={false}, so nothing in this pane is focusable.
+    map.getPane('markerPane')?.setAttribute('aria-hidden', 'true');
     onReady(map);
   }, [map, onReady]);
 
@@ -86,9 +91,15 @@ function BoundsWatcher({ onChange }: { onChange: (bounds: BBox) => void }) {
   return null;
 }
 
-function SpotMarkers({ spots, selection }: { spots: Spot[]; selection: SpotSelection | null }) {
+function SpotMarkers({
+  spots,
+  selection,
+}: {
+  spots: ScoredSpot[];
+  selection: SpotSelection | null;
+}) {
   const map = useMap();
-  const markers = useRef(new Map<string, LeafletCircleMarker>());
+  const markers = useRef(new Map<string, LeafletMarker>());
 
   useEffect(() => {
     if (!selection) return;
@@ -103,25 +114,55 @@ function SpotMarkers({ spots, selection }: { spots: Spot[]; selection: SpotSelec
     };
   }, [map, selection]);
 
-  return spots.map((spot) => (
-    // Circle markers are plain SVG, avoiding Leaflet's default icon images, which break under bundlers.
-    <CircleMarker
-      key={spot.id}
-      center={[spot.lat, spot.lon]}
-      radius={9}
-      pathOptions={{ color: '#1d3557', weight: 2, fillColor: '#457b9d', fillOpacity: 0.9 }}
-      ref={(marker) => {
-        if (marker) markers.current.set(spot.id, marker);
-        else markers.current.delete(spot.id);
-      }}
-    >
-      <Popup autoPan={!prefersReducedMotion()}>
-        <strong>{spot.name}</strong>
-        <br />
-        {kindLabel(spot)}
-      </Popup>
-    </CircleMarker>
-  ));
+  return spots.map((scored) => {
+    const { spot } = scored;
+    const display = scoreDisplay(scored);
+    return (
+      <Marker
+        key={spot.id}
+        position={[spot.lat, spot.lon]}
+        icon={markerIcon(display.tone, display.symbol)}
+        // The spots list is the keyboard route; 50 extra tab stops on the map would get in the way.
+        keyboard={false}
+        ref={(marker) => {
+          if (marker) markers.current.set(spot.id, marker);
+          else markers.current.delete(spot.id);
+        }}
+      >
+        <Popup autoPan={!prefersReducedMotion()}>
+          <strong>{spot.name}</strong>
+          <br />
+          {kindLabel(spot)}
+          <br />
+          <span className={`score-badge score-badge--${display.tone}`}>{display.label}</span>{' '}
+          {display.reason}
+        </Popup>
+      </Marker>
+    );
+  });
+}
+
+const iconCache = new Map<string, DivIcon>();
+
+/**
+ * An HTML badge rather than an image: no icon files to bundle, and it can show a symbol as well
+ * as a colour, so the score isn't conveyed by colour alone.
+ */
+function markerIcon(tone: Tone, symbol: string): DivIcon {
+  const key = `${tone}:${symbol}`;
+  let icon = iconCache.get(key);
+  if (!icon) {
+    icon = divIcon({
+      className: 'spot-marker-icon',
+      html: `<span class="spot-marker score-badge--${tone}">${symbol}</span>`,
+      // 40px tap target around the 28px badge (CSS centres it), so close markers are easier to hit.
+      iconSize: [40, 40],
+      iconAnchor: [20, 20],
+      popupAnchor: [0, -16],
+    });
+    iconCache.set(key, icon);
+  }
+  return icon;
 }
 
 function toBBox(bounds: LatLngBounds): BBox {

@@ -47,6 +47,47 @@ describe('spotsStatus', () => {
     expect(spotsStatus({ ...base, data: fresh })).toMatch(/^No spots in view/);
   });
 
+  it('says how many spots are good to skate once scores are in', () => {
+    const scored = { ...base, data: fresh, visibleCount: 12, scoredCount: 12 };
+
+    expect(spotsStatus({ ...scored, goCount: 5 })).toBe('12 spots in view, 5 good to skate now.');
+    expect(spotsStatus({ ...scored, goCount: 0 })).toBe(
+      '12 spots in view, none good to skate right now.',
+    );
+  });
+
+  it('holds the good-to-skate count until all weather has arrived', () => {
+    expect(
+      spotsStatus({
+        ...base,
+        data: fresh,
+        visibleCount: 3,
+        scoredCount: 1,
+        goCount: 0,
+        weatherPending: true,
+      }),
+    ).toBe('3 spots in view, checking weather…');
+  });
+
+  it('says when weather could not be loaded', () => {
+    expect(
+      spotsStatus({ ...base, data: fresh, visibleCount: 3, scoredCount: 0, weatherFailed: true }),
+    ).toBe('3 spots in view. Weather is unavailable right now for some spots.');
+  });
+
+  it('warns when the weather may be out of date', () => {
+    expect(
+      spotsStatus({
+        ...base,
+        data: fresh,
+        visibleCount: 2,
+        scoredCount: 2,
+        goCount: 1,
+        weatherStale: true,
+      }),
+    ).toBe('2 spots in view, 1 good to skate now. Weather may be out of date.');
+  });
+
   it('says when it is showing saved data because live data is unavailable', () => {
     expect(spotsStatus({ ...base, data: { ...fresh, stale: true }, visibleCount: 2 })).toMatch(
       /^2 spots in view\. Live data is unavailable, showing data saved /,

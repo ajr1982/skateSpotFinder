@@ -7,6 +7,12 @@
   --color-accent-text: #ffffff;
   --color-surface-hover: #eef2f7;
   --color-focus: #e76f00;
+  /* Score colours: each has >= 4.5:1 contrast with white text, and >= 3:1 against light map tiles. */
+  --color-go: #15803d;
+  --color-maybe: #a16207;
+  --color-wait: #c2410c;
+  --color-no: #b91c1c;
+  --color-unknown: #4b5563;
   --radius: 8px;
   --panel-height: 40vh;
   font-family:
@@ -192,15 +198,83 @@ button {
 
 .spot-list__item {
   display: flex;
-  justify-content: space-between;
-  gap: 1rem;
+  gap: 0.75rem;
   align-items: center;
+  height: auto;
+  padding-top: 0.5rem;
+  padding-bottom: 0.5rem;
 }
 
-.spot-list__kind {
+.spot-list__text {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.spot-list__detail {
   color: var(--color-muted);
   font-size: 0.875rem;
+}
+
+/* Score label: colour plus symbol plus text, never colour alone. */
+.score-badge {
+  display: inline-block;
+  min-width: 5.5rem;
+  padding: 0.125rem 0.5rem;
+  border-radius: 999px;
+  color: #ffffff;
+  font-size: 0.875rem;
+  font-weight: 600;
+  text-align: center;
   white-space: nowrap;
+}
+
+.score-badge--go {
+  background: var(--color-go);
+}
+
+.score-badge--maybe {
+  background: var(--color-maybe);
+}
+
+.score-badge--wait {
+  background: var(--color-wait);
+}
+
+.score-badge--no {
+  background: var(--color-no);
+}
+
+.score-badge--unknown {
+  background: var(--color-unknown);
+}
+
+/* Map markers: Leaflet's divIcon wrapper is reset so only our badge shows. */
+.spot-marker-icon {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: none;
+  border: 0;
+}
+
+.spot-marker {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border: 2px solid #ffffff;
+  border-radius: 50%;
+  box-shadow: 0 1px 4px rgb(0 0 0 / 0.5);
+  color: #ffffff;
+  font-size: 15px;
+  font-weight: 700;
+  line-height: 1;
+}
+
+.leaflet-popup-content .score-badge {
+  min-width: 0;
 }
 
 /* Wider screens: the spots panel becomes a sidebar on the right, after the map, so visual
