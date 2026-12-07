@@ -15,6 +15,11 @@ export interface WeatherResponse {
   lat: number;
   lon: number;
   hours: WeatherHour[];
+  /**
+   * The cell's offset from UTC, for showing days and hours in the spot's own local time.
+   * One value for the whole forecast, so a DST change inside the week shifts labels by an hour.
+   */
+  utcOffsetSeconds: number;
   /** ISO timestamp of when the data was fetched from upstream. */
   fetchedAt: string;
   /** True when upstream failed and we fell back to an expired cache entry. */

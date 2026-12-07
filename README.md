@@ -2,7 +2,7 @@
 
 A map of skate parks and street spots near you, each with a live "should I skate?" score based on current and recent weather. Installable as a PWA. Built with free, keyless APIs (OpenStreetMap Overpass, Open-Meteo).
 
-> Status: milestone 3 (weather and scoring) complete. Search for a town or use your location to see skate spots from OpenStreetMap. Each spot gets a **Go / Maybe / Wait / No** score with a short reason (e.g. "Dry for 5h, light wind"), on the map and in a keyboard-friendly list sorted best first. Spot details and the best-time forecast come next (see `SPEC.md`).
+> Status: milestone 4 (detail view) complete. Search for a town or use your location to see skate spots from OpenStreetMap. Each spot gets a **Go / Maybe / Wait / No** score with a short reason (e.g. "Dry for 5h, light wind"), on the map and in a keyboard-friendly list sorted best first. Choose a spot for its details (surface, lighting, opening hours, distance, OSM link) and a 7-day hourly "best time" strip with the next good window. Saved spots come next (see `SPEC.md`).
 
 ## Run it locally
 
@@ -68,6 +68,10 @@ Place search works the same way through `GET /api/geocode?q=…` (Open-Meteo geo
 
 Weather comes from `GET /api/weather?lat=&lon=`. The server snaps coordinates to a 0.1° cell, fetches the past day and next 7 days of hourly data from Open-Meteo, and caches it for 30 minutes in the same SQLite cache as spots. The client makes one request per cell in view (nearby spots share one), and re-scores every 5 minutes so scores move on as the hours pass.
 
+## Best time this week
+
+For the selected spot, `scoreTimeline` (`shared/src/timeline.ts`) runs the same `scoreSpot` for every forecast hour, treating each hour as "now". So rain on Tuesday morning makes Tuesday afternoon a drying hour, just as it would in real time. `nextGoWindow` finds the first run of two or more Go hours, and `groupByDay` splits the hours into the spot's local days for the 7 rows of the strip. Each row has a text summary ("Go 10:00–16:00"), so the coloured cells are only a visual aid.
+
 ## Decisions and trade-offs
 
 - **npm workspaces monorepo.** Using one repo and one lockfile means shared types can't drift between client and server. I picked npm over pnpm because it ships with Node, so there's nothing extra to install.
@@ -92,3 +96,6 @@ Weather comes from `GET /api/weather?lat=&lon=`. The server snaps coordinates to
 - **The scorer cleans its input.** It sorts the hours, drops duplicates, and treats non-finite values as missing, so a gap in the data can't turn rain 3 h away into "rain soon". It also never claims "Dry for 24h+" unless the data actually covers 24 h.
 - **Weather cells of 0.1° (about 11 km).** This is close to the forecast model's own resolution, so nearby spots share one request and one cache entry with no loss of accuracy.
 - **Markers show a symbol as well as a colour** (✓ ~ ‖ ✕, ⌂ for indoor), so the score isn't conveyed by colour alone. They are HTML badges (`divIcon`), so there are no image files to bundle.
+- **One detail view instead of popups.** Clicking a marker or a list row opens the same panel, which has more room, works with a keyboard and screen reader, and is one thing to keep in sync. Focus moves to the spot's name, and Back (or Escape) returns it to the row you came from.
+- **Times are local to the spot.** The server asks Open-Meteo for `timezone=auto`, which keeps unix timestamps and adds the cell's UTC offset. Day rows and hours use that offset, so a London user looking at Lisbon sees Lisbon's days. The trade-off is that a DST change inside the week shifts labels by an hour.
+- **Facts are shown as tagged.** Opening hours appear as OSM has them, because parsing the `opening_hours` syntax properly needs a library, and untagged facts are left out rather than guessed. Distance uses the haversine formula and only appears after "Use my location", since location is never requested automatically.

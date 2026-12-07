@@ -1,11 +1,13 @@
-import { useCallback, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { Map as LeafletMap } from 'leaflet';
 import type { BBox, Place, Spot } from '@skate/shared';
+import type { LatLon } from './geo';
 import { LocateButton } from './LocateButton';
-import { MapView, type SpotSelection } from './MapView';
+import { MapView, type PanRequest } from './MapView';
 import { moveMap } from './motion';
 import { PlaceSearch } from './PlaceSearch';
 import { scoreSpots, useWeatherByCell } from './scoring';
+import { SpotDetails } from './SpotDetails';
 import { SpotList } from './SpotList';
 import { spotsInView, spotsStatus, useSpots } from './spots';
 import { useNow } from './useNow';
@@ -18,8 +20,23 @@ const RESCORE_INTERVAL_MS = 5 * 60 * 1000;
 export function App() {
   const [map, setMap] = useState<LeafletMap | null>(null);
   const [bounds, setBounds] = useState<BBox | null>(null);
-  const [selection, setSelection] = useState<SpotSelection | null>(null);
+  // The Spot itself, not just its id, so the details stay open when it's panned out of view.
+  const [selected, setSelected] = useState<Spot | null>(null);
+  const [panRequest, setPanRequest] = useState<PanRequest | null>(null);
+  const [userPosition, setUserPosition] = useState<LatLon | null>(null);
   const spotsHeading = useRef<HTMLHeadingElement>(null);
+  // Focus to move once the panel has re-rendered (the target may not exist yet when we decide).
+  // State, not a ref, so a request always causes a render even when nothing else changes.
+  const [focusRequest, setFocusRequest] = useState<{ rowId?: string } | null>(null);
+
+  useEffect(() => {
+    if (!focusRequest) return;
+    const row = focusRequest.rowId
+      ? document.querySelector<HTMLElement>(`[data-spot-id="${CSS.escape(focusRequest.rowId)}"]`)
+      : null;
+    // The row if it's still in the list, otherwise the list's heading.
+    (row ?? spotsHeading.current)?.focus();
+  }, [focusRequest]);
 
   const spotsQuery = useSpots(bounds);
   const allSpots = spotsQuery.data?.spots;
@@ -55,11 +72,13 @@ export function App() {
 
   function handlePlace(place: Place) {
     if (map) moveMap(map, [place.lat, place.lon], PLACE_ZOOM);
+    setSelected(null);
     // Move focus to the results, not the map: the list is what keyboard users can act on.
-    spotsHeading.current?.focus();
+    setFocusRequest({});
   }
 
   function handleLocated(lat: number, lon: number) {
+    setUserPosition({ lat, lon });
     if (map) moveMap(map, [lat, lon], LOCATION_ZOOM);
   }
 
@@ -69,8 +88,21 @@ export function App() {
     spotsHeading.current?.focus();
   }
 
-  function handleSpot(spot: Spot) {
-    setSelection({ id: spot.id, requestedAt: Date.now() });
+  /** From the list: open the details and zoom in on the spot. */
+  function handleListSelect(spot: Spot) {
+    setSelected(spot);
+    setPanRequest({ lat: spot.lat, lon: spot.lon, zoomIn: true, requestedAt: Date.now() });
+  }
+
+  /** From the map: open the details and centre the spot, so the taller mobile panel can't hide it. */
+  function handleMarkerSelect(spot: Spot) {
+    setSelected(spot);
+    setPanRequest({ lat: spot.lat, lon: spot.lon, zoomIn: false, requestedAt: Date.now() });
+  }
+
+  function handleBack() {
+    setFocusRequest({ rowId: selected?.id });
+    setSelected(null);
   }
 
   return (
@@ -84,24 +116,47 @@ export function App() {
       <main className="main">
         <MapView
           spots={scoredAll}
-          selection={selection}
+          selectedId={selected?.id ?? null}
+          panRequest={panRequest}
+          onSpotClick={handleMarkerSelect}
           onBoundsChange={setBounds}
           onMapReady={handleMapReady}
         />
 
-        <section className="panel" aria-labelledby="spots-heading">
-          <h2 id="spots-heading" ref={spotsHeading} tabIndex={-1}>
-            Spots in view
-          </h2>
-          <p role="status" className="panel__status">
-            {status}
-          </p>
-          {spotsQuery.isError && (
-            <button type="button" onClick={() => void handleRetry()}>
-              Retry
-            </button>
+        <section
+          className={selected ? 'panel panel--details' : 'panel'}
+          {...(selected
+            ? { 'aria-labelledby': 'details-heading' }
+            : { 'aria-label': 'Spots in view' })}
+        >
+          {!selected && (
+            <h2 id="spots-heading" ref={spotsHeading} tabIndex={-1}>
+              Spots in view
+            </h2>
           )}
-          <SpotList spots={scored} onSelect={handleSpot} />
+          {/* Same slot in both views, so React keeps it mounted: a live region only announces
+              changes once it exists. */}
+          <p role="status" className={selected ? 'visually-hidden' : 'panel__status'}>
+            {/* Empty while details are open: map moves there would announce a list that's hidden. */}
+            {selected ? '' : status}
+          </p>
+          {selected ? (
+            <SpotDetails
+              spot={selected}
+              now={now}
+              userPosition={userPosition}
+              onBack={handleBack}
+            />
+          ) : (
+            <>
+              {spotsQuery.isError && (
+                <button type="button" onClick={() => void handleRetry()}>
+                  Retry
+                </button>
+              )}
+              <SpotList spots={scored} onSelect={handleListSelect} />
+            </>
+          )}
         </section>
       </main>
     </div>

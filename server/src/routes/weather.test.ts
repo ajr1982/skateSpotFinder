@@ -4,6 +4,7 @@ import { USER_AGENT } from '../upstream/http.js';
 
 const T0 = 1_780_315_200; // 2026-06-01T12:00:00Z in unix seconds
 const forecastBody = {
+  utc_offset_seconds: 0,
   hourly: {
     time: [T0],
     temperature_2m: [15],
@@ -42,6 +43,7 @@ describe('GET /api/weather', () => {
         { time: T0 * 1000, temperatureC: 15, precipitationMm: null, windKmh: 10, humidityPct: 60 },
       ],
       fetchedAt: '2026-06-01T12:00:00.000Z',
+      utcOffsetSeconds: 0,
       stale: false,
     });
   });

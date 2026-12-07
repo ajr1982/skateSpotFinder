@@ -48,7 +48,14 @@ function fixtureWeather(lat: number, lon: number, raining: boolean): WeatherResp
       humidityPct: 60,
     });
   }
-  return { lat, lon, hours, fetchedAt: new Date().toISOString(), stale: false };
+  return {
+    lat,
+    lon,
+    hours,
+    utcOffsetSeconds: 0,
+    fetchedAt: new Date().toISOString(),
+    stale: false,
+  };
 }
 
 async function mockApi(page: Page) {
@@ -116,14 +123,44 @@ test('scores spots, lists the best first, and moves to a searched place', async 
   await page.getByRole('button', { name: 'Search' }).click();
   await page.getByRole('button', { name: 'Brighton, England, United Kingdom' }).click();
 
-  const brightonPark = spotsPanel.getByRole('button', { name: /Brighton Skatepark, Skate park/ });
-  // Wait for Brighton's weather, so the popup has a score to show.
-  await expect(brightonPark).toHaveAccessibleName(/^No: /);
   await expect(page.getByRole('heading', { name: 'Spots in view' })).toBeFocused();
+  // Wait for Brighton's weather, so the list is in its final order.
+  await expect(
+    spotsPanel.getByRole('button', { name: /Brighton Skatepark, Skate park/ }),
+  ).toHaveAccessibleName(/^No: /);
+});
 
-  await brightonPark.click();
-  await expect(page.locator('.leaflet-popup')).toContainText('Brighton Skatepark');
-  await expect(page.locator('.leaflet-popup')).toContainText('No Raining now');
+test('opens spot details from a marker and from the list', async ({ page }) => {
+  await mockApi(page);
+  await page.goto('/');
+  await expect(page.getByText('2 spots in view, 1 good to skate now.')).toBeVisible();
+  // The details region is named after the spot (aria-labelledby its heading).
+  const details = page.locator('.panel--details');
+
+  // A marker opens the details. (Done first, while the map isn't moving: selecting from the
+  // list pans the map, and the fixture re-centres its spots on each new area.)
+  await page.locator('.spot-marker.score-badge--no').click();
+  await expect(details.getByRole('heading', { name: 'London Skatepark' })).toBeFocused();
+  await expect(details).toContainText('Next good window');
+  await expect(page.locator('.spot-marker--selected')).toHaveCount(1);
+
+  // Escape goes back, with focus on that spot's row.
+  await page.keyboard.press('Escape');
+  await expect(page.getByRole('button', { name: /London Skatepark, Skate park/ })).toBeFocused();
+
+  // The list opens the same details.
+  await page.getByRole('button', { name: /London Plaza, Street spot/ }).click();
+  await expect(details.getByRole('heading', { name: 'London Plaza' })).toBeFocused();
+  await expect(details).toContainText('Street spot');
+  await expect(details.getByRole('link', { name: /View on OpenStreetMap/ })).toHaveAttribute(
+    'href',
+    'https://www.openstreetmap.org/node/1',
+  );
+  await expect(details).toContainText('Good to skate now');
+  await expect(details.getByRole('listitem')).toHaveCount(3); // today, tomorrow, the day after
+
+  await details.getByRole('button', { name: 'Back to spots' }).click();
+  await expect(page.getByRole('button', { name: /London Plaza, Street spot/ })).toBeFocused();
 });
 
 test('asks the user to zoom in when the view is too large', async ({ page }) => {

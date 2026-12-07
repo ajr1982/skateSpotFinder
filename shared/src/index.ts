@@ -68,3 +68,4 @@ export interface ApiError {
 
 export * from './weather.js';
 export * from './score.js';
+export * from './timeline.js';

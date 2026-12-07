@@ -22,28 +22,41 @@ export function forecastUrl(lat: number, lon: number): string {
     forecast_days: '7',
     // Unix timestamps are always UTC, so there's no time-zone parsing to get wrong.
     timeformat: 'unixtime',
+    // Times stay unix; this adds utc_offset_seconds so the client can label the spot's local days.
+    timezone: 'auto',
     wind_speed_unit: 'kmh',
   });
   return `${FORECAST_URL}?${params}`;
 }
 
-export async function fetchForecast(
-  fetchFn: Fetch,
-  lat: number,
-  lon: number,
-): Promise<WeatherHour[]> {
+export interface Forecast {
+  hours: WeatherHour[];
+  utcOffsetSeconds: number;
+}
+
+export async function fetchForecast(fetchFn: Fetch, lat: number, lon: number): Promise<Forecast> {
   return normalizeOpenMeteo(
     await fetchJson(fetchFn, forecastUrl(lat, lon), { timeoutMs: FORECAST_TIMEOUT_MS }),
   );
 }
 
 /** Open-Meteo returns parallel arrays (hourly.time[i], hourly.precipitation[i], ...): zip them into hours. */
-export function normalizeOpenMeteo(json: unknown): WeatherHour[] {
+export function normalizeOpenMeteo(json: unknown): Forecast {
   if (typeof json !== 'object' || json === null) {
     throw new UpstreamError('Unexpected forecast response shape');
   }
-  const body = json as { error?: unknown; reason?: unknown; hourly?: Record<string, unknown> };
+  const body = json as {
+    error?: unknown;
+    reason?: unknown;
+    hourly?: Record<string, unknown>;
+    utc_offset_seconds?: unknown;
+  };
   if (body.error) throw new UpstreamError(`Open-Meteo error: ${String(body.reason)}`);
+
+  const offset = body.utc_offset_seconds;
+  if (typeof offset !== 'number' || !Number.isFinite(offset)) {
+    throw new UpstreamError('Forecast response has no UTC offset');
+  }
 
   const hourly = body.hourly;
   const times = hourly?.time;
@@ -68,13 +81,14 @@ export function normalizeOpenMeteo(json: unknown): WeatherHour[] {
     return time;
   });
 
-  return seconds.map((time, i) => ({
+  const hours = seconds.map((time, i) => ({
     time: time * 1000,
     temperatureC: numberOrNull(columns.temperatureC[i]),
     precipitationMm: rainInHourStarting(seconds, columns.precipitationMm, i),
     windKmh: numberOrNull(columns.windKmh[i]),
     humidityPct: numberOrNull(columns.humidityPct[i]),
   }));
+  return { hours, utcOffsetSeconds: offset };
 }
 
 /**

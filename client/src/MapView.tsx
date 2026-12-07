@@ -1,15 +1,13 @@
-import { useEffect, useRef } from 'react';
-import { MapContainer, Marker, Popup, TileLayer, useMap, useMapEvents } from 'react-leaflet';
+import { useEffect } from 'react';
+import { MapContainer, Marker, TileLayer, useMap, useMapEvents } from 'react-leaflet';
 import {
   divIcon,
   type DivIcon,
   type LatLngBounds,
   type LatLngBoundsExpression,
   type Map as LeafletMap,
-  type Marker as LeafletMarker,
 } from 'leaflet';
-import type { BBox } from '@skate/shared';
-import { kindLabel } from './SpotList';
+import type { BBox, Spot } from '@skate/shared';
 import { moveMap, prefersReducedMotion } from './motion';
 import { scoreDisplay, type ScoredSpot, type Tone } from './scoring';
 
@@ -23,22 +21,35 @@ const WORLD_BOUNDS: LatLngBoundsExpression = [
 ];
 const MAP_LABEL =
   'Map of skate spots. Use arrow keys to pan and plus or minus to zoom. ' +
-  'The same spots are listed under Spots in view.';
+  'The same spots are listed in the spots panel.';
 
-/** A spot chosen outside the map (e.g. from the list). `requestedAt` re-triggers re-selecting the same spot. */
-export interface SpotSelection {
-  id: string;
+/** A request to centre the map on a spot. `requestedAt` lets the same spot be requested again. */
+export interface PanRequest {
+  lat: number;
+  lon: number;
+  /** Zoom in to street level as well as centring. */
+  zoomIn: boolean;
   requestedAt: number;
 }
 
 interface MapViewProps {
   spots: ScoredSpot[];
-  selection: SpotSelection | null;
+  /** The spot whose details are open: its marker gets a highlight ring. */
+  selectedId: string | null;
+  panRequest: PanRequest | null;
+  onSpotClick: (spot: Spot) => void;
   onBoundsChange: (bounds: BBox) => void;
   onMapReady: (map: LeafletMap) => void;
 }
 
-export function MapView({ spots, selection, onBoundsChange, onMapReady }: MapViewProps) {
+export function MapView({
+  spots,
+  selectedId,
+  panRequest,
+  onSpotClick,
+  onBoundsChange,
+  onMapReady,
+}: MapViewProps) {
   const animate = !prefersReducedMotion();
 
   return (
@@ -58,7 +69,8 @@ export function MapView({ spots, selection, onBoundsChange, onMapReady }: MapVie
       />
       <MapSetup onReady={onMapReady} />
       <BoundsWatcher onChange={onBoundsChange} />
-      <SpotMarkers spots={spots} selection={selection} />
+      <PanToSpot request={panRequest} />
+      <SpotMarkers spots={spots} selectedId={selectedId} onSpotClick={onSpotClick} />
     </MapContainer>
   );
 }
@@ -78,6 +90,15 @@ function MapSetup({ onReady }: { onReady: (map: LeafletMap) => void }) {
     onReady(map);
   }, [map, onReady]);
 
+  useEffect(() => {
+    // Leaflet only re-measures on window resize. The panel growing for details shrinks the map
+    // without one, and the map would centre spots on its old, taller size (hidden behind the panel).
+    // invalidateSize keeps the same centre in the new size.
+    const observer = new ResizeObserver(() => map.invalidateSize());
+    observer.observe(map.getContainer());
+    return () => observer.disconnect();
+  }, [map]);
+
   return null;
 }
 
@@ -91,53 +112,43 @@ function BoundsWatcher({ onChange }: { onChange: (bounds: BBox) => void }) {
   return null;
 }
 
-function SpotMarkers({
-  spots,
-  selection,
-}: {
-  spots: ScoredSpot[];
-  selection: SpotSelection | null;
-}) {
+function PanToSpot({ request }: { request: PanRequest | null }) {
   const map = useMap();
-  const markers = useRef(new Map<string, LeafletMarker>());
 
   useEffect(() => {
-    if (!selection) return;
-    const marker = markers.current.get(selection.id);
-    if (!marker) return;
+    if (!request) return;
+    const zoom = request.zoomIn ? Math.max(map.getZoom(), SPOT_ZOOM) : map.getZoom();
+    moveMap(map, [request.lat, request.lon], zoom);
+  }, [map, request]);
 
-    const openPopup = () => marker.openPopup();
-    map.once('moveend', openPopup);
-    moveMap(map, marker.getLatLng(), Math.max(map.getZoom(), SPOT_ZOOM));
-    return () => {
-      map.off('moveend', openPopup);
-    };
-  }, [map, selection]);
+  return null;
+}
 
+// Clicking a marker opens the same detail panel as the list, so there's one detail view to keep
+// accessible instead of a popup as well.
+function SpotMarkers({
+  spots,
+  selectedId,
+  onSpotClick,
+}: {
+  spots: ScoredSpot[];
+  selectedId: string | null;
+  onSpotClick: (spot: Spot) => void;
+}) {
   return spots.map((scored) => {
     const { spot } = scored;
     const display = scoreDisplay(scored);
+    const selected = spot.id === selectedId;
     return (
       <Marker
         key={spot.id}
         position={[spot.lat, spot.lon]}
-        icon={markerIcon(display.tone, display.symbol)}
+        icon={markerIcon(display.tone, display.symbol, selected)}
+        zIndexOffset={selected ? 1000 : 0}
         // The spots list is the keyboard route; 50 extra tab stops on the map would get in the way.
         keyboard={false}
-        ref={(marker) => {
-          if (marker) markers.current.set(spot.id, marker);
-          else markers.current.delete(spot.id);
-        }}
-      >
-        <Popup autoPan={!prefersReducedMotion()}>
-          <strong>{spot.name}</strong>
-          <br />
-          {kindLabel(spot)}
-          <br />
-          <span className={`score-badge score-badge--${display.tone}`}>{display.label}</span>{' '}
-          {display.reason}
-        </Popup>
-      </Marker>
+        eventHandlers={{ click: () => onSpotClick(spot) }}
+      />
     );
   });
 }
@@ -148,17 +159,16 @@ const iconCache = new Map<string, DivIcon>();
  * An HTML badge rather than an image: no icon files to bundle, and it can show a symbol as well
  * as a colour, so the score isn't conveyed by colour alone.
  */
-function markerIcon(tone: Tone, symbol: string): DivIcon {
-  const key = `${tone}:${symbol}`;
+function markerIcon(tone: Tone, symbol: string, selected: boolean): DivIcon {
+  const key = `${tone}:${symbol}:${selected}`;
   let icon = iconCache.get(key);
   if (!icon) {
     icon = divIcon({
       className: 'spot-marker-icon',
-      html: `<span class="spot-marker score-badge--${tone}">${symbol}</span>`,
+      html: `<span class="spot-marker score-badge--${tone}${selected ? ' spot-marker--selected' : ''}">${symbol}</span>`,
       // 40px tap target around the 28px badge (CSS centres it), so close markers are easier to hit.
       iconSize: [40, 40],
       iconAnchor: [20, 20],
-      popupAnchor: [0, -16],
     });
     iconCache.set(key, icon);
   }

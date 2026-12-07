@@ -20,7 +20,14 @@ function forecast(rainNowMm: number): WeatherResponse {
       humidityPct: 60,
     });
   }
-  return { lat: 0, lon: 0, hours, fetchedAt: '2026-06-01T12:00:00Z', stale: false };
+  return {
+    lat: 0,
+    lon: 0,
+    hours,
+    utcOffsetSeconds: 0,
+    fetchedAt: '2026-06-01T12:00:00Z',
+    stale: false,
+  };
 }
 
 // Spots at lat 51.5 and 52.0 fall in different weather cells.

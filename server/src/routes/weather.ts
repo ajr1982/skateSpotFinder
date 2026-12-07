@@ -7,8 +7,8 @@ import type { Fetch } from '../upstream/http.js';
 // Forecasts update roughly hourly; 30 minutes keeps scores current without hammering Open-Meteo.
 const WEATHER_TTL_SECONDS = 30 * 60;
 // Bump when normalizeOpenMeteo's output changes, so old cache entries are ignored.
-// v2: precipitation shifted to mean the hour starting at `time`.
-const WEATHER_CACHE_VERSION = 2;
+// v2: precipitation shifted to mean the hour starting at `time`. v3: adds utcOffsetSeconds.
+const WEATHER_CACHE_VERSION = 3;
 
 export function registerWeatherRoute(app: FastifyInstance, cached: Cached, fetchFn: Fetch): void {
   // `unknown`, not `string`: a repeated param (?lat=1&lat=2) arrives as an array.
@@ -32,7 +32,8 @@ export function registerWeatherRoute(app: FastifyInstance, cached: Cached, fetch
         if (result.stale) request.log.warn({ cell }, 'Serving stale weather');
         return {
           ...cell,
-          hours: result.data,
+          hours: result.data.hours,
+          utcOffsetSeconds: result.data.utcOffsetSeconds,
           fetchedAt: result.fetchedAt.toISOString(),
           stale: result.stale,
         };

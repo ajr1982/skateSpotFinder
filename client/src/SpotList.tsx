@@ -35,6 +35,7 @@ export function SpotList({ spots, onSelect }: SpotListProps) {
             <button
               type="button"
               className="spot-list__item"
+              data-spot-id={spot.id}
               // Explicit name, so the separate spans aren't read run together. It follows the
               // visible order (badge, name, detail) so voice-control users can say what they see.
               aria-label={`${display.label}: ${spot.name}, ${KIND_LABEL[spot.kind]}. ${display.reason}`}
