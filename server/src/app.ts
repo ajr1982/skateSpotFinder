@@ -1,8 +1,12 @@
+import cookie from '@fastify/cookie';
 import Fastify, { type FastifyInstance, type FastifyServerOptions } from 'fastify';
 import type { HealthResponse } from '@skate/shared';
+import { createSessionStore } from './auth/sessions.js';
 import { createCache } from './cache.js';
 import type { Db } from './db.js';
+import { registerAuthRoutes } from './routes/auth.js';
 import { registerGeocodeRoute } from './routes/geocode.js';
+import { registerSavedRoutes } from './routes/saved.js';
 import { registerSpotsRoute } from './routes/spots.js';
 import { registerWeatherRoute } from './routes/weather.js';
 import type { Fetch } from './upstream/http.js';
@@ -15,17 +19,41 @@ export interface AppDeps {
   db: Db;
   fetch: Fetch;
   now: () => Date;
+  /** Mark the session cookie Secure (HTTPS only). On in production; off for local http. */
+  secureCookies?: boolean;
 }
+
+const UNSAFE_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
 
 // Building the app separately from listen() lets tests use app.inject() without opening a port.
 export function buildApp(deps: AppDeps, options: FastifyServerOptions = {}): FastifyInstance {
   const app = Fastify(options);
   const cached = createCache(deps.db, deps.now);
+  const sessions = createSessionStore(deps.db, deps.now);
+
+  void app.register(cookie);
+  // A second CSRF check behind SameSite cookies, using Fetch Metadata: browsers label every
+  // request with where it came from, and a write from another site's page is refused. This
+  // doesn't depend on the Host header, which proxies (Vite's included) rewrite. Clients that
+  // don't send the header (older browsers, curl) still have the SameSite protection.
+  app.addHook('onRequest', async (request, reply) => {
+    const site = request.headers['sec-fetch-site'];
+    if (UNSAFE_METHODS.has(request.method) && site !== undefined && site !== 'same-origin') {
+      return reply.code(403).send({ error: 'Cross-site request refused.' });
+    }
+  });
 
   app.get('/api/health', async (): Promise<HealthResponse> => ({ status: 'ok' }));
   registerSpotsRoute(app, cached, deps.fetch);
   registerGeocodeRoute(app, cached, deps.fetch);
   registerWeatherRoute(app, cached, deps.fetch);
+  registerAuthRoutes(app, {
+    db: deps.db,
+    sessions,
+    now: deps.now,
+    secureCookies: deps.secureCookies ?? false,
+  });
+  registerSavedRoutes(app, { db: deps.db, sessions, now: deps.now });
 
   return app;
 }

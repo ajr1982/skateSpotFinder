@@ -7,7 +7,12 @@ const host = process.env.HOST ?? '127.0.0.1';
 const dbPath = process.env.DB_PATH ?? fileURLToPath(new URL('../data/skate.db', import.meta.url));
 
 const app = buildApp(
-  { db: openDb(dbPath), fetch: globalThis.fetch, now: () => new Date() },
+  {
+    db: openDb(dbPath),
+    fetch: globalThis.fetch,
+    now: () => new Date(),
+    secureCookies: process.env.NODE_ENV === 'production',
+  },
   { logger: true },
 );
 

@@ -2,11 +2,11 @@
 
 A map of skate parks and street spots near you, each with a live "should I skate?" score based on current and recent weather. Installable as a PWA. Built with free, keyless APIs (OpenStreetMap Overpass, Open-Meteo).
 
-> Status: milestone 4 (detail view) complete. Search for a town or use your location to see skate spots from OpenStreetMap. Each spot gets a **Go / Maybe / Wait / No** score with a short reason (e.g. "Dry for 5h, light wind"), on the map and in a keyboard-friendly list sorted best first. Choose a spot for its details (surface, lighting, opening hours, distance, OSM link) and a 7-day hourly "best time" strip with the next good window. Saved spots come next (see `SPEC.md`).
+> Status: milestone 5 (saved spots and accounts) complete. Search for a town or use your location to see skate spots from OpenStreetMap. Each spot gets a **Go / Maybe / Wait / No** score with a short reason (e.g. "Dry for 5h, light wind"), on the map and in a keyboard-friendly list sorted best first. Choose a spot for its details (surface, lighting, opening hours, distance, OSM link) and a 7-day hourly "best time" strip with the next good window. Save spots with a private note, or add your own spot that isn't on OSM. Saved spots work without an account (stored on the device), and signing in keeps them across devices. Offline support comes next (see `SPEC.md`).
 
 ## Run it locally
 
-Requires Node 22+.
+Requires Node 24+ (for the built-in argon2 password hashing).
 
 ```sh
 npm install
@@ -18,7 +18,8 @@ Optional server environment variables:
 | Variable       | Default                                   | Purpose                                                  |
 | -------------- | ----------------------------------------- | -------------------------------------------------------- |
 | `PORT`, `HOST` | `3000`, `127.0.0.1`                       | Where the API listens                                    |
-| `DB_PATH`      | `server/data/skate.db`                    | SQLite file (the upstream cache)                         |
+| `DB_PATH`      | `server/data/skate.db`                    | SQLite file (upstream cache, accounts, saved spots)      |
+| `NODE_ENV`     |                                           | `production` marks the session cookie `Secure` (HTTPS)   |
 | `OVERPASS_URL` | `https://overpass-api.de/api/interpreter` | Point at an Overpass mirror if the main instance is busy |
 
 ## Tests and checks
@@ -72,6 +73,15 @@ Weather comes from `GET /api/weather?lat=&lon=`. The server snaps coordinates to
 
 For the selected spot, `scoreTimeline` (`shared/src/timeline.ts`) runs the same `scoreSpot` for every forecast hour, treating each hour as "now". So rain on Tuesday morning makes Tuesday afternoon a drying hour, just as it would in real time. `nextGoWindow` finds the first run of two or more Go hours, and `groupByDay` splits the hours into the spot's local days for the 7 rows of the strip. Each row has a text summary ("Go 10:00–16:00"), so the coloured cells are only a visual aid.
 
+## Saved spots and accounts
+
+- **Signed out**, saved spots live in the browser's IndexedDB (`client/src/saved/localStore.ts`), so the app is useful without signing up.
+- **Signed in**, they live in SQLite behind `GET/POST/PATCH/DELETE /api/saved`.
+- **One interface:** both stores implement the same `SavedStore` interface, and `useSavedSpots` picks one from the account state, so the UI doesn't know which it has.
+- **Signing in or registering** moves the device's spots into the account. Each spot is deleted from the device only after the server has it, so a failure part-way loses nothing.
+- **Auth endpoints:** `POST /api/auth/register`, `/login` and `/logout`, plus `GET /api/auth/me`.
+- **Passwords** are hashed with argon2id. The session is an httpOnly cookie holding a random token, and the database stores only the token's SHA-256.
+
 ## Decisions and trade-offs
 
 - **npm workspaces monorepo.** Using one repo and one lockfile means shared types can't drift between client and server. I picked npm over pnpm because it ships with Node, so there's nothing extra to install.
@@ -99,3 +109,18 @@ For the selected spot, `scoreTimeline` (`shared/src/timeline.ts`) runs the same 
 - **One detail view instead of popups.** Clicking a marker or a list row opens the same panel, which has more room, works with a keyboard and screen reader, and is one thing to keep in sync. Focus moves to the spot's name, and Back (or Escape) returns it to the row you came from.
 - **Times are local to the spot.** The server asks Open-Meteo for `timezone=auto`, which keeps unix timestamps and adds the cell's UTC offset. Day rows and hours use that offset, so a London user looking at Lisbon sees Lisbon's days. The trade-off is that a DST change inside the week shifts labels by an hour.
 - **Facts are shown as tagged.** Opening hours appear as OSM has them, because parsing the `opening_hours` syntax properly needs a library, and untagged facts are left out rather than guessed. Distance uses the haversine formula and only appears after "Use my location", since location is never requested automatically.
+- **Server sessions, not JWTs.** A session is a row in SQLite, so signing out really ends it (delete the row) and there's no signing key to manage or rotate. The cookie holds 256 random bits. Only their SHA-256 is stored, so a leaked database can't be used to sign in. Sessions last 30 days.
+- **argon2id from Node itself.** Node 24's `crypto.argon2` avoids a native dependency. The settings are OWASP's minimum (19 MiB, 2 passes), stored in a standard PHC string with each hash so they can be raised later. Node still marks the API experimental, so it's used in one small file (`server/src/auth/password.ts`).
+- **No hints about which usernames exist.** A wrong password and an unknown user get the same message, and an unknown user is still checked against a dummy hash so the response takes as long.
+- **Limits on guessing and abuse.** Every argon2 hash costs 19 MiB of memory and real CPU, so the limits are counted before hashing:
+  - **Per username:** at most 10 failed sign-ins in 15 minutes. The trade-off is that anyone can lock a known username out for 15 minutes; for a hobby app that's better than unlimited guessing.
+  - **Per client IP:** at most 30 sign-in and sign-up attempts in 15 minutes.
+  - **Implausible input:** a username or password that no account could have is refused before it's hashed or remembered.
+  - **Storage:** the counters live in memory, with a cap on how many they keep. Each account can save up to 1,000 spots.
+  - Behind a host's proxy, `request.ip` needs Fastify's `trustProxy` set (milestone 7).
+- **CSRF: SameSite cookies plus Fetch Metadata.** `SameSite=Lax` stops browsers sending the cookie on other sites' POSTs. Behind that, any write whose `Sec-Fetch-Site` header isn't `same-origin` is refused. I first compared `Origin` with `Host`, but the Vite proxy rewrites `Host`, and production proxies may too. `Sec-Fetch-Site` is set by the browser and doesn't depend on proxies. One consequence for deployment: the API must be served from the same site as the app (e.g. a `/api` proxy or rewrite on the static host), not from a separate domain.
+- **Saved spots keep a copy of their tags and type.** The SPEC's `saved_spots` table has no tags, but scoring needs surface, indoor and covered. With a copy, a saved spot on the other side of the country (or one not in OSM at all) scores correctly without loading that area's OSM data.
+- **Local first.** Saved spots work in IndexedDB before any account exists. The IndexedDB code is a small promise wrapper around the raw API rather than a library, and it runs the same validation as the server, so anything saved locally can be imported later. Saving an OSM spot twice returns the existing entry, on the device and on the server, which makes the sign-in import safe to retry.
+- **Custom spots are placed with a crosshair, not a dragged pin.** The pin is always the map centre. You move the map by dragging, clicking, arrow keys or place search, so adding a spot works by keyboard too.
+- **Busy buttons use `aria-disabled`.** Disabling the focused button while a save runs makes the browser drop keyboard focus, so the button stays enabled, ignores repeat presses, and looks disabled.
+- **Removing asks first when something would be lost.** Deleting a custom spot, or removing a saved spot that has a note, shows "Yes, delete" / "Keep it", with focus on "Keep it", so a double press can't delete anything.

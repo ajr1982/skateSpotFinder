@@ -1,10 +1,18 @@
 import type {
+  AccountResponse,
   ApiError,
   BBox,
+  Credentials,
   GeocodeResponse,
+  NewSavedSpot,
+  SavedSpot,
+  SavedSpotPatch,
+  SavedSpotsResponse,
   SpotsResponse,
+  User,
   WeatherResponse,
 } from '@skate/shared';
+import type { SavedStore } from './saved/store';
 
 // The browser only ever calls our own /api; the server talks to Overpass and Open-Meteo.
 
@@ -25,10 +33,61 @@ export async function fetchPlaces(query: string, signal?: AbortSignal): Promise<
   return getJson<GeocodeResponse>(`/api/geocode?${new URLSearchParams({ q: query })}`, signal);
 }
 
+/** The signed-in user, or null when nobody is signed in. */
+export async function fetchAccount(signal?: AbortSignal): Promise<User | null> {
+  try {
+    return (await getJson<AccountResponse>('/api/auth/me', signal)).user;
+  } catch (error) {
+    if (error instanceof ApiRequestError && error.status === 401) return null;
+    throw error;
+  }
+}
+
+export async function signIn(mode: 'login' | 'register', credentials: Credentials): Promise<User> {
+  return (await sendJson<AccountResponse>('POST', `/api/auth/${mode}`, credentials)).user;
+}
+
+export async function signOut(): Promise<void> {
+  await sendJson('POST', '/api/auth/logout');
+}
+
+/** Saved spots in the signed-in user's account; the session cookie identifies them. */
+export const accountStore: SavedStore = {
+  list: async () => (await getJson<SavedSpotsResponse>('/api/saved')).spots,
+  add: (spot: NewSavedSpot) => sendJson<SavedSpot>('POST', '/api/saved', spot),
+  update: (id: string, patch: SavedSpotPatch) =>
+    sendJson<SavedSpot>('PATCH', `/api/saved/${encodeURIComponent(id)}`, patch),
+  remove: async (id: string) => {
+    await sendJson('DELETE', `/api/saved/${encodeURIComponent(id)}`);
+  },
+};
+
+/** A failed API call, with the status so callers can tell "signed out" (401) from other errors. */
+export class ApiRequestError extends Error {
+  constructor(
+    message: string,
+    readonly status: number,
+  ) {
+    super(message);
+  }
+}
+
 async function getJson<T>(url: string, signal?: AbortSignal): Promise<T> {
   const response = await fetch(url, { signal });
-  if (!response.ok) throw new Error(await errorMessage(response));
+  if (!response.ok) throw new ApiRequestError(await errorMessage(response), response.status);
   return (await response.json()) as T;
+}
+
+async function sendJson<T = void>(method: string, url: string, body?: unknown): Promise<T> {
+  const response = await fetch(url, {
+    method,
+    ...(body === undefined
+      ? {}
+      : { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }),
+  });
+  if (!response.ok) throw new ApiRequestError(await errorMessage(response), response.status);
+  // 204 No Content has no body to parse.
+  return (response.status === 204 ? undefined : await response.json()) as T;
 }
 
 async function errorMessage(response: Response): Promise<string> {

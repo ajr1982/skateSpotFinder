@@ -9,6 +9,7 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
+    "@fastify/cookie": "^11.1.5",
     "@skate/shared": "*",
     "better-sqlite3": "^13.2.0",
     "fastify": "^5.12.8"

@@ -1,6 +1,8 @@
 import { expect, test, type Page } from '@playwright/test';
 import type {
   GeocodeResponse,
+  NewSavedSpot,
+  SavedSpot,
   Spot,
   SpotsResponse,
   WeatherHour,
@@ -58,7 +60,41 @@ function fixtureWeather(lat: number, lon: number, raining: boolean): WeatherResp
   };
 }
 
+/**
+ * A stateful fake of the account API: signed out until /api/auth/login succeeds, then
+ * /api/saved keeps what's posted to it. Returns what the account holds, for assertions.
+ */
+async function mockAccount(page: Page) {
+  let signedIn = false;
+  const accountSpots: SavedSpot[] = [];
+
+  await page.route('**/api/auth/me', (route) =>
+    signedIn
+      ? route.fulfill({ json: { user: { username: 'alex' } } })
+      : route.fulfill({ status: 401, json: { error: 'Not signed in.' } }),
+  );
+  await page.route('**/api/auth/login', (route) => {
+    signedIn = true;
+    return route.fulfill({ json: { user: { username: 'alex' } } });
+  });
+  await page.route('**/api/saved', (route) => {
+    if (route.request().method() === 'POST') {
+      const spot: SavedSpot = {
+        ...(route.request().postDataJSON() as NewSavedSpot),
+        id: String(accountSpots.length + 1),
+        createdAt: new Date().toISOString(),
+      };
+      accountSpots.push(spot);
+      return route.fulfill({ status: 201, json: spot });
+    }
+    return route.fulfill({ json: { spots: accountSpots } });
+  });
+  return accountSpots;
+}
+
 async function mockApi(page: Page) {
+  const accountSpots = await mockAccount(page);
+
   // Keep the test offline and fast: no real map tiles.
   await page.route('https://tile.openstreetmap.org/**', (route) => route.fulfill({ status: 204 }));
 
@@ -95,6 +131,7 @@ async function mockApi(page: Page) {
     };
     return route.fulfill({ json: body });
   });
+  return accountSpots;
 }
 
 test('scores spots, lists the best first, and moves to a searched place', async ({ page }) => {
@@ -175,4 +212,84 @@ test('asks the user to zoom in when the view is too large', async ({ page }) => 
   }
 
   await expect(page.getByText('Zoom in to see spots.')).toBeVisible();
+});
+
+test('saves a spot with a note on this device, and keeps it after a reload', async ({ page }) => {
+  await mockApi(page);
+  await page.goto('/');
+  await page.getByRole('button', { name: /London Plaza, Street spot/ }).click();
+
+  const details = page.locator('.panel--details');
+  await details.getByRole('button', { name: 'Save spot' }).click();
+  await expect(details.getByRole('button', { name: 'Remove from saved' })).toBeFocused();
+  await details.getByLabel('Private note').fill('good ledge, security after 6pm');
+  await details.getByRole('button', { name: 'Save note' }).click();
+  await expect(details.getByText('Note saved.')).toBeVisible();
+
+  // IndexedDB survives a reload.
+  await page.reload();
+  await page.getByRole('button', { name: 'Saved (1)' }).click();
+  await expect(page.getByRole('heading', { name: 'Saved spots' })).toBeVisible();
+  await expect(page.getByText('Saved on this device.')).toBeVisible();
+  await page.getByRole('button', { name: /^Go: London Plaza/ }).click();
+  await expect(details.getByLabel('Private note')).toHaveValue('good ledge, security after 6pm');
+});
+
+test('adds a custom spot at the crosshair', async ({ page }) => {
+  await mockApi(page);
+  await page.goto('/');
+  await expect(page.locator('.spot-marker')).toHaveCount(2);
+
+  await page.getByRole('button', { name: 'Saved (0)' }).click();
+  await page.getByRole('button', { name: 'Add a spot' }).click();
+  await expect(page.getByRole('heading', { name: 'Add a spot' })).toBeFocused();
+  await expect(page.locator('.map-crosshair')).toBeVisible();
+
+  // Searching moves the pin, and focus goes back into the form (the results list closes).
+  await page.getByLabel('Search for a town or city').fill('Brighton');
+  await page.getByRole('button', { name: 'Search' }).click();
+  await page.getByRole('button', { name: 'Brighton, England, United Kingdom' }).click();
+  await expect(page.getByLabel('Name')).toBeFocused();
+  await expect(page.getByText('Pin moved to Brighton.')).toBeAttached();
+
+  await page.getByLabel('Name').fill('Car park ledge');
+  await page.getByRole('button', { name: 'Save here' }).click();
+
+  // Back in the Saved list, on the new spot's row; it's on the map too, with a star.
+  await expect(page.getByRole('button', { name: /Car park ledge, Street spot/ })).toBeFocused();
+  await expect(page.locator('.map-crosshair')).toHaveCount(0);
+  await expect(page.locator('.spot-marker')).toHaveCount(3);
+  await expect(page.locator('.spot-marker__saved')).toHaveCount(1);
+
+  // Deleting asks first, then announces it and returns to the list.
+  await page.getByRole('button', { name: /Car park ledge, Street spot/ }).click();
+  await page.getByRole('button', { name: 'Delete this spot' }).click();
+  await expect(page.getByRole('button', { name: 'Keep it' })).toBeFocused();
+  await page.getByRole('button', { name: 'Yes, delete' }).click();
+  await expect(page.getByText('Car park ledge deleted.')).toBeAttached();
+  await expect(page.getByRole('heading', { name: 'Saved spots' })).toBeFocused();
+  await expect(page.locator('.spot-marker__saved')).toHaveCount(0);
+});
+
+test("moves this device's saved spots into the account on sign-in", async ({ page }) => {
+  const accountSpots = await mockApi(page);
+  await page.goto('/');
+  await page.getByRole('button', { name: /London Plaza, Street spot/ }).click();
+  await page.getByRole('button', { name: 'Save spot' }).click();
+  await expect(page.getByRole('button', { name: 'Remove from saved' })).toBeVisible();
+
+  await page.getByRole('button', { name: 'Sign in' }).click();
+  await page.getByLabel('Username').fill('alex');
+  await page.getByLabel('Password').fill('correct horse');
+  await page.getByRole('button', { name: 'Sign in', exact: true }).last().click();
+
+  await expect(page.getByText('Signed in. Moved 1 saved spot from this device.')).toBeVisible();
+  expect(accountSpots.map((spot) => spot.osmId)).toEqual(['node/1']);
+
+  // Closing the account view returns focus to the button that opened it.
+  await page.getByRole('button', { name: 'Back to spots' }).click();
+  await expect(page.getByRole('button', { name: 'Account' })).toBeFocused();
+  await page.getByRole('button', { name: 'Saved (1)' }).click();
+  await expect(page.getByText('Saved to your account.')).toBeVisible();
+  await expect(page.getByRole('button', { name: /London Plaza/ })).toBeVisible();
 });

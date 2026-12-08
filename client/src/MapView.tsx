@@ -22,6 +22,9 @@ const WORLD_BOUNDS: LatLngBoundsExpression = [
 const MAP_LABEL =
   'Map of skate spots. Use arrow keys to pan and plus or minus to zoom. ' +
   'The same spots are listed in the spots panel.';
+const PLACING_LABEL =
+  'Map for placing a new spot. The pin is at the centre: use arrow keys to move the map ' +
+  'under it, and plus or minus to zoom.';
 
 /** A request to centre the map on a spot. `requestedAt` lets the same spot be requested again. */
 export interface PanRequest {
@@ -36,6 +39,10 @@ interface MapViewProps {
   spots: ScoredSpot[];
   /** The spot whose details are open: its marker gets a highlight ring. */
   selectedId: string | null;
+  /** Saved spots get a star on their marker. */
+  savedIds: ReadonlySet<string>;
+  /** Show a crosshair at the centre for placing a new spot; a click then centres the map there. */
+  placing: boolean;
   panRequest: PanRequest | null;
   onSpotClick: (spot: Spot) => void;
   onBoundsChange: (bounds: BBox) => void;
@@ -45,6 +52,8 @@ interface MapViewProps {
 export function MapView({
   spots,
   selectedId,
+  savedIds,
+  placing,
   panRequest,
   onSpotClick,
   onBoundsChange,
@@ -67,22 +76,31 @@ export function MapView({
         attribution='&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors'
         url="https://tile.openstreetmap.org/{z}/{x}/{y}.png"
       />
-      <MapSetup onReady={onMapReady} />
+      <MapSetup onReady={onMapReady} label={placing ? PLACING_LABEL : MAP_LABEL} />
       <BoundsWatcher onChange={onBoundsChange} />
       <PanToSpot request={panRequest} />
-      <SpotMarkers spots={spots} selectedId={selectedId} onSpotClick={onSpotClick} />
+      <SpotMarkers
+        spots={spots}
+        selectedId={selectedId}
+        savedIds={savedIds}
+        onSpotClick={onSpotClick}
+      />
+      {placing && <PlacingCrosshair />}
     </MapContainer>
   );
 }
 
-function MapSetup({ onReady }: { onReady: (map: LeafletMap) => void }) {
+function MapSetup({ onReady, label }: { onReady: (map: LeafletMap) => void; label: string }) {
   const map = useMap();
+
+  useEffect(() => {
+    map.getContainer().setAttribute('aria-label', label);
+  }, [map, label]);
 
   useEffect(() => {
     // MapContainer doesn't pass ARIA attributes through, so set them on Leaflet's container.
     const container = map.getContainer();
     container.setAttribute('role', 'region');
-    container.setAttribute('aria-label', MAP_LABEL);
     // Markers are unlabelled noise to screen readers; the spots list carries the same content.
     map.getPane('overlayPane')?.setAttribute('aria-hidden', 'true');
     // Safe only because markers use keyboard={false}, so nothing in this pane is focusable.
@@ -124,15 +142,25 @@ function PanToSpot({ request }: { request: PanRequest | null }) {
   return null;
 }
 
+/** The pin for a new spot is always the map centre; clicking somewhere moves it there. */
+function PlacingCrosshair() {
+  const map = useMapEvents({
+    click: (event) => moveMap(map, event.latlng, map.getZoom()),
+  });
+  return <div className="map-crosshair" aria-hidden="true" />;
+}
+
 // Clicking a marker opens the same detail panel as the list, so there's one detail view to keep
 // accessible instead of a popup as well.
 function SpotMarkers({
   spots,
   selectedId,
+  savedIds,
   onSpotClick,
 }: {
   spots: ScoredSpot[];
   selectedId: string | null;
+  savedIds: ReadonlySet<string>;
   onSpotClick: (spot: Spot) => void;
 }) {
   return spots.map((scored) => {
@@ -143,7 +171,7 @@ function SpotMarkers({
       <Marker
         key={spot.id}
         position={[spot.lat, spot.lon]}
-        icon={markerIcon(display.tone, display.symbol, selected)}
+        icon={markerIcon(display.tone, display.symbol, selected, savedIds.has(spot.id))}
         zIndexOffset={selected ? 1000 : 0}
         // The spots list is the keyboard route; 50 extra tab stops on the map would get in the way.
         keyboard={false}
@@ -159,13 +187,15 @@ const iconCache = new Map<string, DivIcon>();
  * An HTML badge rather than an image: no icon files to bundle, and it can show a symbol as well
  * as a colour, so the score isn't conveyed by colour alone.
  */
-function markerIcon(tone: Tone, symbol: string, selected: boolean): DivIcon {
-  const key = `${tone}:${symbol}:${selected}`;
+function markerIcon(tone: Tone, symbol: string, selected: boolean, saved: boolean): DivIcon {
+  const key = `${tone}:${symbol}:${selected}:${saved}`;
   let icon = iconCache.get(key);
   if (!icon) {
     icon = divIcon({
       className: 'spot-marker-icon',
-      html: `<span class="spot-marker score-badge--${tone}${selected ? ' spot-marker--selected' : ''}">${symbol}</span>`,
+      html:
+        `<span class="spot-marker score-badge--${tone}${selected ? ' spot-marker--selected' : ''}">${symbol}</span>` +
+        (saved ? '<span class="spot-marker__saved">★</span>' : ''),
       // 40px tap target around the 28px badge (CSS centres it), so close markers are easier to hit.
       iconSize: [40, 40],
       iconAnchor: [20, 20],
