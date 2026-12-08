@@ -18,6 +18,7 @@ import { MapView, type PanRequest } from './MapView';
 import { moveMap } from './motion';
 import { PlaceSearch } from './PlaceSearch';
 import { useAccount, useSavedSpots } from './saved/useSaved';
+import { UpdatePrompt } from './UpdatePrompt';
 import { SavedView, savedStatus } from './SavedView';
 import { scoreSpots, useWeatherByCell } from './scoring';
 import { SpotDetails } from './SpotDetails';
@@ -120,6 +121,8 @@ export function App() {
     weatherPending: cells.some((cell) => cell.isPending),
     weatherFailed: cells.some((cell) => !cell.isPending && !cell.data),
     weatherStale: cells.some((cell) => cell.data?.stale),
+    offline: spotsQuery.offline || spotsQuery.unreachable,
+    unreachable: spotsQuery.unreachable,
   });
 
   const handleMapReady = useCallback((instance: LeafletMap) => setMap(instance), []);
@@ -237,7 +240,10 @@ export function App() {
         <button type="button" className="toolbar__account" onClick={() => openOverlay('account')}>
           {user ? 'Account' : 'Sign in'}
         </button>
+        {/* Visible state; the change itself is announced by UpdatePrompt's live region. */}
+        {spotsQuery.offline && <span className="offline-badge">Offline</span>}
       </header>
+      <UpdatePrompt onDismiss={() => setFocusRequest({ elementId: panelLabel })} />
 
       <main className="main">
         <MapView

@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { flushSync } from 'react-dom';
 import { validatePassword, validateUsername } from '@skate/shared';
 import type { ImportResult } from './saved/store';
+import { useOnline } from './online';
 import { useAccount, useSignIn, useSignOut } from './saved/useSaved';
 
 type Mode = 'login' | 'register';
@@ -15,6 +16,7 @@ export function AccountView({ onClose }: AccountViewProps) {
   const heading = useRef<HTMLHeadingElement>(null);
   const { user } = useAccount();
   const signOut = useSignOut();
+  const online = useOnline();
   const [message, setMessage] = useState('');
 
   // undefined while we're still asking the server who is signed in.
@@ -53,6 +55,10 @@ export function AccountView({ onClose }: AccountViewProps) {
             type="button"
             onClick={() => {
               if (signOut.isPending) return;
+              if (!online) {
+                setMessage('Signing out needs a connection.');
+                return;
+              }
               signOut.mutate(undefined, {
                 onSuccess: () => setMessage('Signed out. Spots you save now stay on this device.'),
               });
@@ -82,6 +88,7 @@ function SignInForm({ onSignedIn }: { onSignedIn: (imported: ImportResult) => vo
   const usernameInput = useRef<HTMLInputElement>(null);
   const passwordInput = useRef<HTMLInputElement>(null);
   const signIn = useSignIn();
+  const online = useOnline();
 
   async function handleSubmit(event: FormEvent) {
     event.preventDefault();
@@ -92,6 +99,14 @@ function SignInForm({ onSignedIn }: { onSignedIn: (imported: ImportResult) => vo
     const usernameError = mode === 'register' ? validateUsername(username) : null;
     const passwordError = mode === 'register' ? validatePassword(password) : null;
     const problem = usernameError ?? passwordError;
+    if (!problem && !online) {
+      showError(
+        `${mode === 'register' ? 'Creating an account' : 'Signing in'} needs a connection. Saved spots still work on this device.`,
+        'username',
+        false,
+      );
+      return;
+    }
     if (problem) {
       showError(problem, usernameError ? 'username' : 'password', true);
       return;

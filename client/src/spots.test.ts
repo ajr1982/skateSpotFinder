@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
+import { QueryClient } from '@tanstack/react-query';
 import type { Spot, SpotsResponse } from '@skate/shared';
-import { spotsInView, spotsStatus } from './spots';
+import { savedSpotsData, spotsInView, spotsStatus } from './spots';
 
 const spot = (id: string, name: string, lat: number, lon: number): Spot => ({
   id,
@@ -26,6 +27,40 @@ describe('spotsInView', () => {
 describe('spotsStatus', () => {
   const fresh: SpotsResponse = { spots: [], fetchedAt: '2026-06-01T12:00:00.000Z', stale: false };
   const base = { tooLarge: false, isError: false, visibleCount: 0 };
+
+  it('says when offline with nothing saved for the area', () => {
+    expect(spotsStatus({ ...base, offline: true })).toBe(
+      "You're offline, and nothing for this area is stored on this device. Move the map to an area you viewed before.",
+    );
+  });
+
+  it('says offline, and when the shown data was last updated', () => {
+    const status = spotsStatus({
+      ...base,
+      offline: true,
+      data: fresh,
+      visibleCount: 2,
+      scoredCount: 2,
+      goCount: 1,
+    });
+    // The time follows the user's locale (12 or 24 hour), so only its presence is checked.
+    expect(status).toMatch(/^Offline\. 2 spots in view, 1 good to skate now\. Last updated .+\.$/);
+  });
+
+  it('with weak signal, shows stored data instead of only the error', () => {
+    const status = spotsStatus({
+      ...base,
+      isError: true,
+      errorMessage: "Can't reach the server. Check your connection.",
+      offline: true,
+      unreachable: true,
+      data: fresh,
+      visibleCount: 1,
+      scoredCount: 1,
+      goCount: 0,
+    });
+    expect(status).toMatch(/^Can’t reach the server\. 1 spot in view.*Last updated /);
+  });
 
   it('asks the user to zoom in when the view is too large', () => {
     expect(spotsStatus({ ...base, tooLarge: true, data: fresh })).toBe('Zoom in to see spots.');
@@ -90,7 +125,37 @@ describe('spotsStatus', () => {
 
   it('says when it is showing saved data because live data is unavailable', () => {
     expect(spotsStatus({ ...base, data: { ...fresh, stale: true }, visibleCount: 2 })).toMatch(
-      /^2 spots in view\. Live data is unavailable, showing data saved /,
+      /^2 spots in view\. Live data is unavailable, showing data from /,
     );
+  });
+});
+
+describe('savedSpotsData', () => {
+  it('merges every cached area, dated by the oldest', () => {
+    const queryClient = new QueryClient();
+    const spot = (id: string) => ({
+      id,
+      name: id,
+      kind: 'park' as const,
+      lat: 0,
+      lon: 0,
+      tags: {},
+    });
+    queryClient.setQueryData(['spots', [0, 0, 1, 1]], {
+      spots: [spot('a'), spot('b')],
+      fetchedAt: '2026-06-02T00:00:00.000Z',
+      stale: false,
+    });
+    queryClient.setQueryData(['spots', [1, 1, 2, 2]], {
+      spots: [spot('b'), spot('c')],
+      fetchedAt: '2026-06-01T00:00:00.000Z',
+      stale: false,
+    });
+
+    const merged = savedSpotsData(queryClient);
+
+    expect(merged?.spots.map((s) => s.id).sort()).toEqual(['a', 'b', 'c']);
+    expect(merged?.fetchedAt).toBe('2026-06-01T00:00:00.000Z');
+    expect(savedSpotsData(new QueryClient())).toBeUndefined();
   });
 });

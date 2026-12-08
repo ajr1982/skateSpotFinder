@@ -4,8 +4,10 @@ import { isCustomSpot, isYes, type SavedSpot, type Spot } from '@skate/shared';
 import { BestTimeStrip } from './BestTimeStrip';
 import { distanceKm, formatDistance, type LatLon } from './geo';
 import { NoteField } from './NoteField';
+import { formatUpdatedAt, useOnline } from './online';
 import { scoreDisplay, scoreOne, useSpotWeather } from './scoring';
 import { kindLabel } from './SpotList';
+import { saveErrorMessage } from './saved/useSaved';
 
 interface SpotDetailsProps {
   spot: Spot;
@@ -19,6 +21,9 @@ interface SpotDetailsProps {
   onBack: () => void;
 }
 
+const NO_FORECAST_OFFLINE =
+  "You're offline, and this spot's forecast isn't stored on this device. Reconnect to load it.";
+
 export function SpotDetails({
   spot,
   now,
@@ -31,6 +36,7 @@ export function SpotDetails({
 }: SpotDetailsProps) {
   const heading = useRef<HTMLHeadingElement>(null);
   const weather = useSpotWeather(spot);
+  const online = useOnline();
   const display = scoreDisplay(scoreOne(spot, weather, now));
 
   // Move focus to the new content so keyboard and screen-reader users know it opened.
@@ -86,7 +92,7 @@ export function SpotDetails({
 
       {/* Always mounted, so screen readers hear when the forecast arrives or fails. */}
       <p role="status" className="visually-hidden">
-        {forecastStatus(weather)}
+        {forecastStatus(weather, online)}
       </p>
       {isYes(spot.tags.indoor) ? (
         // Every hour would be Go; the strip would only suggest skating at 3am when it's closed.
@@ -97,12 +103,21 @@ export function SpotDetails({
         <BestTimeStrip weather={weather.data} tags={spot.tags} now={now} />
       ) : (
         <p className="best-time__headline">
-          {weather.isError
-            ? 'Weather is unavailable right now, so there is no forecast for this spot.'
-            : 'Loading the forecast…'}
+          {!online
+            ? NO_FORECAST_OFFLINE
+            : weather.isError
+              ? 'Weather is unavailable right now, so there is no forecast for this spot.'
+              : 'Loading the forecast…'}
         </p>
       )}
-      {weather.data?.stale && <p>Weather may be out of date.</p>}
+      {/* Offline (or served stale by the server), say how old the forecast is. Scores are still
+          worked out for the current time from the saved hourly forecast. */}
+      {weather.data && (!online || weather.data.stale) && (
+        <p className="details__updated">
+          Forecast last updated{' '}
+          <time dateTime={weather.data.fetchedAt}>{formatUpdatedAt(weather.data.fetchedAt)}</time>.
+        </p>
+      )}
     </div>
   );
 }
@@ -133,8 +148,8 @@ function SaveControls({
     try {
       await action();
       setMessage(done);
-    } catch {
-      setMessage('That didn’t work. Check your connection and try again.');
+    } catch (error) {
+      setMessage(saveErrorMessage(error, 'That didn’t work. Check your connection and try again.'));
     } finally {
       setBusy(false);
     }
@@ -231,7 +246,9 @@ function NoteForm({
       await onSave(note);
       setMessage('Note saved.');
     } catch (error) {
-      setMessage(error instanceof Error ? error.message : 'Couldn’t save the note.');
+      setMessage(
+        saveErrorMessage(error, error instanceof Error ? error.message : 'Couldn’t save the note.'),
+      );
     } finally {
       setBusy(false);
     }
@@ -248,8 +265,12 @@ function NoteForm({
   );
 }
 
-function forecastStatus(weather: { data?: unknown; isPending: boolean; isError: boolean }) {
+function forecastStatus(
+  weather: { data?: unknown; isPending: boolean; isError: boolean },
+  online: boolean,
+) {
   if (weather.data) return 'Forecast loaded.';
+  if (!online) return NO_FORECAST_OFFLINE;
   if (weather.isError) return 'The forecast is unavailable right now.';
   return weather.isPending ? 'Loading the forecast…' : '';
 }

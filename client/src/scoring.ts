@@ -51,7 +51,11 @@ export function useWeatherByCell(spots: Spot[]): WeatherByCell {
       new Map(
         cells.map((cell, i) => [
           cellKey(cell),
-          { data: results[i]?.data, isPending: results[i]?.isPending ?? true },
+          // A paused query (offline) isn't coming, so don't report it as loading forever.
+          {
+            data: results[i]?.data,
+            isPending: (results[i]?.isPending ?? true) && results[i]?.fetchStatus !== 'paused',
+          },
         ]),
       ),
   });
@@ -59,8 +63,10 @@ export function useWeatherByCell(spots: Spot[]): WeatherByCell {
 
 /** Weather for one spot's cell; usually already cached by the list. */
 export function useSpotWeather(spot: Spot): CellWeather & { isError: boolean } {
-  const { data, isPending, isError } = useQuery(weatherQuery(weatherCell(spot.lat, spot.lon)));
-  return { data, isPending, isError };
+  const { data, isPending, isError, fetchStatus } = useQuery(
+    weatherQuery(weatherCell(spot.lat, spot.lon)),
+  );
+  return { data, isPending: isPending && fetchStatus !== 'paused', isError };
 }
 
 function uniqueCells(spots: Spot[]): Array<{ lat: number; lon: number }> {

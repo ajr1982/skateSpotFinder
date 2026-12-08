@@ -2,7 +2,7 @@
 
 A map of skate parks and street spots near you, each with a live "should I skate?" score based on current and recent weather. Installable as a PWA. Built with free, keyless APIs (OpenStreetMap Overpass, Open-Meteo).
 
-> Status: milestone 5 (saved spots and accounts) complete. Search for a town or use your location to see skate spots from OpenStreetMap. Each spot gets a **Go / Maybe / Wait / No** score with a short reason (e.g. "Dry for 5h, light wind"), on the map and in a keyboard-friendly list sorted best first. Choose a spot for its details (surface, lighting, opening hours, distance, OSM link) and a 7-day hourly "best time" strip with the next good window. Save spots with a private note, or add your own spot that isn't on OSM. Saved spots work without an account (stored on the device), and signing in keeps them across devices. Offline support comes next (see `SPEC.md`).
+> Status: milestone 6 (PWA and offline) complete. Search for a town or use your location to see skate spots from OpenStreetMap. Each spot gets a **Go / Maybe / Wait / No** score with a short reason (e.g. "Dry for 5h, light wind"), on the map and in a keyboard-friendly list sorted best first. Choose a spot for its details (surface, lighting, opening hours, distance, OSM link) and a 7-day hourly "best time" strip with the next good window. Save spots with a private note, or add your own spot that isn't on OSM. Saved spots work without an account (stored on the device), and signing in keeps them across devices. It installs as an app, and works offline with the spots, forecasts and map you last viewed. Polish and deployment come next (see `SPEC.md`).
 
 ## Run it locally
 
@@ -27,7 +27,7 @@ Optional server environment variables:
 ```sh
 npm test                                  # unit and integration tests, all packages
 npx vitest run --project server           # one package
-npm run e2e                               # Playwright smoke test (first run: npx playwright install chromium)
+npm run e2e                               # Playwright: smoke tests on the dev server, offline tests on a production build (first run: npx playwright install chromium)
 npm run lint && npm run typecheck && npm run format:check
 ```
 
@@ -72,6 +72,18 @@ Weather comes from `GET /api/weather?lat=&lon=`. The server snaps coordinates to
 ## Best time this week
 
 For the selected spot, `scoreTimeline` (`shared/src/timeline.ts`) runs the same `scoreSpot` for every forecast hour, treating each hour as "now". So rain on Tuesday morning makes Tuesday afternoon a drying hour, just as it would in real time. `nextGoWindow` finds the first run of two or more Go hours, and `groupByDay` splits the hours into the spot's local days for the 7 rows of the strip. Each row has a text summary ("Go 10:00–16:00"), so the coloured cells are only a visual aid.
+
+## Install and offline
+
+- **Installing:** the app has a web app manifest and a service worker, so browsers offer to install it ("Add to Home Screen" or the install icon).
+- **What the service worker caches:** the built app shell, and map tiles you've already viewed (up to 500, for 7 days).
+- **Data offline:** spots, forecasts and your account's saved spots come from the TanStack Query cache, which is saved to localStorage and restored on load. Device saved spots are in IndexedDB.
+- **Scores offline:** scores still update offline, because scoring runs in the browser from the saved hourly forecast.
+- **Labels:** offline, the toolbar shows "Offline", the spots line says when the data was last updated, and details say "Forecast last updated …".
+- **Features that need a connection:** search and sign-in say so.
+- **Updates:** a new version shows "A new version is available" with a Reload button, so a page never reloads by itself.
+- **The service worker is off in `npm run dev`.** Use `npm run build && npm run preview -w client` to try offline mode.
+- **Icons:** they come from `client/icon.svg`. After editing it, run `node scripts/generate-icons.mjs`, which renders the PNGs with Playwright's Chromium.
 
 ## Saved spots and accounts
 
@@ -124,3 +136,13 @@ For the selected spot, `scoreTimeline` (`shared/src/timeline.ts`) runs the same 
 - **Custom spots are placed with a crosshair, not a dragged pin.** The pin is always the map centre. You move the map by dragging, clicking, arrow keys or place search, so adding a spot works by keyboard too.
 - **Busy buttons use `aria-disabled`.** Disabling the focused button while a save runs makes the browser drop keyboard focus, so the button stays enabled, ignores repeat presses, and looks disabled.
 - **Removing asks first when something would be lost.** Deleting a custom spot, or removing a saved spot that has a note, shows "Yes, delete" / "Keep it", with focus on "Keep it", so a double press can't delete anything.
+- **The service worker handles the shell and tiles; the query cache holds data.** The service worker never caches `/api`. Spots and weather are saved by persisting TanStack Query's cache, so offline the app runs the same code paths with the same data, and there's one place data lives. Caching `/api` in the worker would have keyed spots by exact map view, so a reload at a slightly different view would find nothing.
+- **Offline spots come from every saved area.** When the current view has no data and you're offline, the list uses all cached spots responses filtered to the view. The map also reopens at your last view (kept in localStorage). The "last updated" time is the oldest of the responses shown, to be on the safe side.
+- **Keeping the cache small.** localStorage holds about 5 MB, so only the 20 newest spots areas and 40 weather cells are kept, and anything fetched over 7 days ago is dropped. Tiles are kept for 7 days too, so they don't go too long without a refresh. Searches, errors and half-loaded queries are never saved. A version string discards the saved cache when its format changes.
+- **The account's saved spots are kept offline too.** That includes private notes, so saved spots work offline when signed in. On sign-out or when the session ends, they're removed from the cache and the stored copy is deleted straight away (not at the next throttled write). If a write fails (storage full), the old copy is deleted too, since no stored cache is better than a stale one. Mutations are never stored, so a sign-in waiting for a connection can't put a password on disk.
+- **The stored account is checked again on load.** After a restore the app asks the server who's signed in, since another tab may have signed in or out. Offline that request waits and the stored account is used. If a signed-in user opened the app offline before the account was known, spots they saved went to the device; once the account is known, they're moved into it, as at sign-in.
+- **Weak signal counts as offline.** When the phone says it's online but requests fail, the list falls back to stored areas and says "Can't reach the server." rather than only showing an error.
+- **The last map view is stored on the device.** After "Use my location" that's roughly where you are. It isn't sent anywhere, and isn't cleared on sign-out.
+- **Tiles are requested with CORS.** Without `crossOrigin`, tile responses are "opaque", and Chrome counts every cached opaque response as about 7 MB of quota. With it, the 500 cached tiles take their real size. Only tiles you've viewed are cached, which OSM's tile policy allows; nothing is downloaded in advance.
+- **Telling queries the truth about being offline.** TanStack Query assumes it starts online and pauses queries offline instead of failing them. So the app seeds its online state from `navigator.onLine`, treats paused weather as "not saved" rather than "loading", and lets device saved-spot changes run offline (IndexedDB needs no network).
+- **Updates are offered, not forced.** The new service worker waits until you press Reload. It only takes control straight away on the very first install (`clientsClaim`), so tiles from the first visit are cached.

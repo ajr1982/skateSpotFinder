@@ -17,7 +17,8 @@ All run from the repo root (npm workspaces).
 - `npm test`: Vitest across all packages (projects: `shared`, `server`, `client`)
   - one package: `npx vitest run --project server`
   - one file or test: `npx vitest run server/src/app.test.ts -t "health"`
-- `npm run e2e`: Playwright smoke test in `e2e/` (Chromium; starts Vite on :5174 and mocks `/api` with `page.route`, so no server or upstream calls). First run needs `npx playwright install chromium`.
+- `npm run e2e`: Playwright tests in `e2e/` (Chromium; smoke tests on Vite dev :5174, offline tests on a production build served by `vite preview` on :4175; `/api` is mocked with `page.route`, so no server or upstream calls). First run needs `npx playwright install chromium`.
+- `node scripts/generate-icons.mjs`: re-render the PWA icons from `client/icon.svg`
 - `npm run build`: production build of the client (Vite)
 
 CI (`.github/workflows/ci.yml`) runs format:check, lint, typecheck (incl. root config files and `e2e/`), test and build, plus a separate e2e job, on pushes to master and on PRs.
@@ -33,6 +34,8 @@ CI (`.github/workflows/ci.yml`) runs format:check, lint, typecheck (incl. root c
 - Details: `App` holds the selected `Spot`; list rows and markers both open `SpotDetails` (there are no popups). Focus changes that need the next render go through the `focusRequest` state in `App`. The best-time strip uses `scoreTimeline` / `nextGoWindow` / `groupByDay` from `shared/src/timeline.ts`, and times are shown with the forecast's `utcOffsetSeconds` (spot-local), formatted in `client/src/bestTime.ts`.
 - Accounts: `server/src/auth/` (argon2id via Node's `crypto.argon2`, sessions table storing SHA-256 of the cookie token, in-memory failed-login throttle). Routes in `routes/auth.ts` and `routes/saved.ts`; `signUp()` in `test-helpers.ts` gives a session cookie for route tests. Writes with a `Sec-Fetch-Site` other than `same-origin` are refused (hook in `app.ts`).
 - Saved spots: one `SavedStore` interface (`client/src/saved/store.ts`) with an IndexedDB store (signed out) and `accountStore` in `api.ts` (signed in). `useSavedSpots` picks one; sign-in moves device spots into the account (`importLocalSpots`). Validation for both lives in `shared/src/saved.ts`. Saved spots become `Spot`s via `savedToSpot` (custom ones get `custom/<id>` ids) so scoring, list, markers and details work unchanged. Client tests use `fake-indexeddb`.
+- Offline: `vite-plugin-pwa` builds the service worker (app shell plus OSM tiles only, never `/api`; off in dev). Data offline comes from the persisted TanStack cache (`client/src/queryCache.ts`): only spots, weather, account and the account's saved spots are persisted. Bump `QUERY_CACHE_BUSTER` whenever a persisted response shape changes. Use `useOnline()` (`client/src/online.ts`) for offline UI. Device saved-spot queries and mutations use `networkMode: 'always'`.
+- E2E has two Playwright projects: `chromium` (smoke tests on the Vite dev server) and `offline` (`e2e/offline.spec.ts` on `vite build` + `vite preview`, where the service worker exists). Shared `/api` mocks are in `e2e/fixtures.ts`. Client tests alias `virtual:pwa-register/react` to `client/src/pwa-register.stub.ts`.
 - Real OSM tagging is messy: most skateparks are `leisure=pitch` + `sport=skateboard`, and `sport=skateboard` also matches shops. Check changes against real Overpass output, not just fixtures.
 - Client: `App.tsx` owns the Leaflet map instance and bounds. `useSpots` (`client/src/spots.ts`) debounces bounds into TanStack Query. Leaflet isn't unit-tested (jsdom), only via e2e, so keep logic in plain functions and components outside `MapView`.
 - The spots list is the keyboard and screen-reader equivalent of the markers. Keep both in sync when adding spot features.

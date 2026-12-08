@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { fireEvent, screen } from '@testing-library/react';
+import { act, fireEvent, screen } from '@testing-library/react';
+import { onlineManager } from '@tanstack/react-query';
 import { PlaceSearch } from './PlaceSearch';
 import { renderWithQuery } from './test-utils';
 
@@ -20,6 +21,19 @@ function search(text: string) {
 describe('PlaceSearch', () => {
   afterEach(() => {
     vi.unstubAllGlobals();
+  });
+
+  it('says search needs a connection when offline', () => {
+    const fetchMock = vi.fn();
+    vi.stubGlobal('fetch', fetchMock);
+    renderWithQuery(<PlaceSearch onSelect={vi.fn()} />);
+    act(() => onlineManager.setOnline(false));
+
+    search('Brighton');
+
+    expect(screen.getByText(/Search needs a connection/)).toBeInTheDocument();
+    expect(fetchMock).not.toHaveBeenCalled();
+    act(() => onlineManager.setOnline(true));
   });
 
   it('searches through our API and lists the results', async () => {

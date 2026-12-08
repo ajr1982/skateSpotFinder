@@ -72,14 +72,27 @@ export class ApiRequestError extends Error {
   }
 }
 
+/** fetch, with "no connection" turned into a readable error (fetch only says "Failed to fetch"). */
+async function request(url: string, init?: RequestInit): Promise<Response> {
+  try {
+    return await fetch(url, init);
+  } catch (error) {
+    // A TypeError is a network failure; anything else (e.g. an abort) passes through as is.
+    if (error instanceof TypeError) {
+      throw new ApiRequestError("Can't reach the server. Check your connection.", 0);
+    }
+    throw error;
+  }
+}
+
 async function getJson<T>(url: string, signal?: AbortSignal): Promise<T> {
-  const response = await fetch(url, { signal });
+  const response = await request(url, { signal });
   if (!response.ok) throw new ApiRequestError(await errorMessage(response), response.status);
   return (await response.json()) as T;
 }
 
 async function sendJson<T = void>(method: string, url: string, body?: unknown): Promise<T> {
-  const response = await fetch(url, {
+  const response = await request(url, {
     method,
     ...(body === undefined
       ? {}

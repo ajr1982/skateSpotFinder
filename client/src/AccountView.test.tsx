@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { fireEvent, screen } from '@testing-library/react';
+import { act, fireEvent, screen } from '@testing-library/react';
+import { onlineManager } from '@tanstack/react-query';
 import { IDBFactory } from 'fake-indexeddb';
 import { AccountView, signedInMessage } from './AccountView';
 import { renderWithQuery } from './test-utils';
@@ -60,6 +61,19 @@ describe('AccountView', () => {
 
     expect(await screen.findByRole('alert')).toHaveTextContent('Wrong username or password.');
     expect(screen.getByLabelText('Username')).toHaveFocus();
+  });
+
+  it("says signing in needs a connection when offline, and doesn't try", async () => {
+    const fetch = stubApi();
+    renderWithQuery(<AccountView onClose={vi.fn()} />);
+    act(() => onlineManager.setOnline(false));
+
+    fill('alex', 'correct horse');
+    fireEvent.click(screen.getByRole('button', { name: 'Sign in' }));
+
+    expect(screen.getByRole('alert')).toHaveTextContent('Signing in needs a connection.');
+    expect(fetch).not.toHaveBeenCalledWith('/api/auth/login', expect.anything());
+    act(() => onlineManager.setOnline(true));
   });
 
   it('checks the rules before creating an account', () => {

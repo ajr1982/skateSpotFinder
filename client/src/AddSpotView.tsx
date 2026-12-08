@@ -9,6 +9,7 @@ import {
 } from '@skate/shared';
 import type { LatLon } from './geo';
 import { NoteField } from './NoteField';
+import { saveErrorMessage } from './saved/useSaved';
 
 interface AddSpotViewProps {
   /** Where the crosshair is: the centre of the map. */
@@ -70,7 +71,12 @@ export function AddSpotView({ getCentre, pin, onSave, onCancel }: AddSpotViewPro
     try {
       await onSave(result.value);
     } catch (failure) {
-      setError(failure instanceof Error ? failure.message : 'Couldn’t save the spot.');
+      setError(
+        saveErrorMessage(
+          failure,
+          failure instanceof Error ? failure.message : 'Couldn’t save the spot.',
+        ),
+      );
       setSaving(false);
     }
   }

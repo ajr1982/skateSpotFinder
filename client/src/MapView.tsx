@@ -1,4 +1,4 @@
-import { useEffect } from 'react';
+import { useEffect, useState } from 'react';
 import { MapContainer, Marker, TileLayer, useMap, useMapEvents } from 'react-leaflet';
 import {
   divIcon,
@@ -8,7 +8,9 @@ import {
   type Map as LeafletMap,
 } from 'leaflet';
 import type { BBox, Spot } from '@skate/shared';
+import { loadView, saveView } from './lastView';
 import { moveMap, prefersReducedMotion } from './motion';
+import { browserStorage } from './queryCache';
 import { scoreDisplay, type ScoredSpot, type Tone } from './scoring';
 
 export const DEFAULT_CENTER: [number, number] = [51.5074, -0.1278]; // London
@@ -60,11 +62,19 @@ export function MapView({
   onMapReady,
 }: MapViewProps) {
   const animate = !prefersReducedMotion();
+  // Read once: later moves are saved, but must not re-centre the map.
+  const [initial] = useState(() =>
+    loadView(browserStorage(), {
+      lat: DEFAULT_CENTER[0],
+      lon: DEFAULT_CENTER[1],
+      zoom: DEFAULT_ZOOM,
+    }),
+  );
 
   return (
     <MapContainer
-      center={DEFAULT_CENTER}
-      zoom={DEFAULT_ZOOM}
+      center={[initial.lat, initial.lon]}
+      zoom={initial.zoom}
       maxBounds={WORLD_BOUNDS}
       maxBoundsViscosity={1}
       zoomAnimation={animate}
@@ -75,6 +85,9 @@ export function MapView({
       <TileLayer
         attribution='&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors'
         url="https://tile.openstreetmap.org/{z}/{x}/{y}.png"
+        // CORS requests, so the service worker can cache real responses for offline use.
+        // Without it tiles are "opaque", and Chrome counts each cached one as ~7 MB of quota.
+        crossOrigin="anonymous"
       />
       <MapSetup onReady={onMapReady} label={placing ? PLACING_LABEL : MAP_LABEL} />
       <BoundsWatcher onChange={onBoundsChange} />
@@ -121,7 +134,13 @@ function MapSetup({ onReady, label }: { onReady: (map: LeafletMap) => void; labe
 }
 
 function BoundsWatcher({ onChange }: { onChange: (bounds: BBox) => void }) {
-  const map = useMapEvents({ moveend: () => onChange(toBBox(map.getBounds())) });
+  const map = useMapEvents({
+    moveend: () => {
+      onChange(toBBox(map.getBounds()));
+      const centre = map.getCenter().wrap();
+      saveView(browserStorage(), { lat: centre.lat, lon: centre.lng, zoom: map.getZoom() });
+    },
+  });
 
   useEffect(() => {
     onChange(toBBox(map.getBounds()));

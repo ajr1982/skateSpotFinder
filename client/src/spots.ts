@@ -1,6 +1,14 @@
-import { keepPreviousData, skipToken, useQuery } from '@tanstack/react-query';
+import { useMemo } from 'react';
+import {
+  keepPreviousData,
+  skipToken,
+  useQuery,
+  useQueryClient,
+  type QueryClient,
+} from '@tanstack/react-query';
 import { isWithinSpanLimit, type BBox, type Spot, type SpotsResponse } from '@skate/shared';
-import { fetchSpots } from './api';
+import { ApiRequestError, fetchSpots } from './api';
+import { formatUpdatedAt, useOnline } from './online';
 import { useDebouncedValue } from './useDebouncedValue';
 
 // Wait for the map to settle before fetching, so a pan doesn't fire a request per frame.
@@ -19,7 +27,32 @@ export function useSpots(bounds: BBox | null) {
     staleTime: 5 * 60 * 1000,
   });
 
-  return { ...query, tooLarge };
+  const queryClient = useQueryClient();
+  const online = useOnline();
+  // "Lie-fi": the phone says it's online but requests fail (weak signal). Treat it like offline.
+  const unreachable = online && query.error instanceof ApiRequestError && query.error.status === 0;
+  const needsSaved = (!online || unreachable) && (!query.data || query.isPlaceholderData);
+  // Offline, a query for a new area just waits. Show every area we have stored instead (the map
+  // filters to the view), so a reload at a slightly different view still has its spots.
+  // Memoised: a new object every render would redo the scoring memos in App on every tick.
+  const savedData = useMemo(
+    () => (needsSaved ? savedSpotsData(queryClient) : undefined),
+    [needsSaved, queryClient],
+  );
+
+  return { ...query, data: savedData ?? query.data, tooLarge, offline: !online, unreachable };
+}
+
+/** All cached spots responses merged into one, dated by the oldest so the label is honest. */
+export function savedSpotsData(queryClient: QueryClient): SpotsResponse | undefined {
+  const responses = queryClient
+    .getQueriesData<SpotsResponse>({ queryKey: ['spots'] })
+    .flatMap(([, data]) => (data ? [data] : []));
+  if (responses.length === 0) return undefined;
+  const spots = new Map<string, Spot>();
+  for (const response of responses) for (const spot of response.spots) spots.set(spot.id, spot);
+  const oldest = responses.map((r) => r.fetchedAt).sort()[0] ?? new Date(0).toISOString();
+  return { spots: [...spots.values()], fetchedAt: oldest, stale: false };
 }
 
 export function spotsInView(spots: Spot[], [minLon, minLat, maxLon, maxLat]: BBox): Spot[] {
@@ -43,6 +76,10 @@ export interface SpotsStatusInput {
   weatherFailed?: boolean;
   /** True if any weather shown came from an expired cache entry. */
   weatherStale?: boolean;
+  /** No connection (offline, or the server can't be reached): data shown is from earlier. */
+  offline?: boolean;
+  /** Online, but requests fail (weak signal). Changes the wording of `offline`. */
+  unreachable?: boolean;
 }
 
 /** The single sentence announced in the status region. */
@@ -57,13 +94,25 @@ export function spotsStatus({
   weatherPending = false,
   weatherFailed = false,
   weatherStale = false,
+  offline = false,
+  unreachable = false,
 }: SpotsStatusInput): string {
   if (tooLarge) return 'Zoom in to see spots.';
-  if (isError) return errorMessage ?? 'Could not load spots.';
+  if (offline && !unreachable && !data) {
+    return "You're offline, and nothing for this area is stored on this device. Move the map to an area you viewed before.";
+  }
+  // With weak signal and stored data, say what's shown rather than just the error.
+  if (isError && !(unreachable && data)) return errorMessage ?? 'Could not load spots.';
   if (!data) return 'Loading spots…';
 
   if (visibleCount === 0) {
-    return withNotes('No spots in view. Try moving the map or searching another place.', data, {});
+    return withNotes(
+      offline
+        ? `${offlinePrefix(unreachable)} No spots for this area are stored on this device.`
+        : 'No spots in view. Try moving the map or searching another place.',
+      data,
+      { offline },
+    );
   }
 
   const spots = `${visibleCount} ${visibleCount === 1 ? 'spot' : 'spots'} in view`;
@@ -77,9 +126,10 @@ export function spotsStatus({
         ? ', none good to skate right now'
         : `, ${goCount} good to skate now`;
   const sentence = weatherPending ? `${spots}${good}` : `${spots}${good}.`;
-  return withNotes(sentence, data, {
+  return withNotes(offline ? `${offlinePrefix(unreachable)} ${sentence}` : sentence, data, {
     weatherFailed: !weatherPending && weatherFailed,
     weatherStale,
+    offline,
   });
 }
 
@@ -89,17 +139,23 @@ function withNotes(
   {
     weatherFailed = false,
     weatherStale = false,
-  }: { weatherFailed?: boolean; weatherStale?: boolean },
+    offline = false,
+  }: { weatherFailed?: boolean; weatherStale?: boolean; offline?: boolean },
 ): string {
   const notes = [sentence];
+  if (offline) {
+    notes.push(`Last updated ${formatUpdatedAt(data.fetchedAt)}.`);
+    if (weatherFailed) notes.push('Some spots have no forecast offline.');
+    return notes.join(' ');
+  }
   if (data.stale) {
-    const time = new Date(data.fetchedAt).toLocaleString(undefined, {
-      dateStyle: 'medium',
-      timeStyle: 'short',
-    });
-    notes.push(`Live data is unavailable, showing data saved ${time}.`);
+    notes.push(`Live data is unavailable, showing data from ${formatUpdatedAt(data.fetchedAt)}.`);
   }
   if (weatherFailed) notes.push('Weather is unavailable right now for some spots.');
   if (weatherStale) notes.push('Weather may be out of date.');
   return notes.join(' ');
+}
+
+function offlinePrefix(unreachable: boolean): string {
+  return unreachable ? 'Can’t reach the server.' : 'Offline.';
 }

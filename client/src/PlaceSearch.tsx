@@ -9,6 +9,7 @@ import {
 import { skipToken, useQuery } from '@tanstack/react-query';
 import type { Place } from '@skate/shared';
 import { fetchPlaces } from './api';
+import { useOnline } from './online';
 
 const LABEL = 'Search for a town or city';
 
@@ -23,6 +24,7 @@ export function PlaceSearch({ onSelect }: PlaceSearchProps) {
   // Only search on submit, not on every keystroke, to keep upstream traffic low.
   const [submitted, setSubmitted] = useState('');
   const [hint, setHint] = useState('');
+  const online = useOnline();
 
   const places = useQuery({
     queryKey: ['geocode', submitted],
@@ -34,6 +36,11 @@ export function PlaceSearch({ onSelect }: PlaceSearchProps) {
   function handleSubmit(event: FormEvent) {
     event.preventDefault();
     const query = text.trim();
+    // Offline, a search would just wait; say why instead (searched places aren't saved).
+    if (query && !online) {
+      setHint('Search needs a connection. You can still move the map to areas you’ve viewed.');
+      return;
+    }
     setHint(query ? '' : 'Type a town or city to search.');
     // Same text again (e.g. after an error): the query key doesn't change, so refetch explicitly.
     if (query && query === submitted) void places.refetch();

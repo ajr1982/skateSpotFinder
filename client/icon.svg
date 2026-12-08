@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <!-- Source for the app icons; scripts/generate-icons.mjs renders the PNGs. The artwork stays
+       inside the central 80% so it survives the maskable icon's safe-zone crop. -->
+  <rect width="512" height="512" fill="#1d3557"/>
+  <!-- Map pin -->
+  <path d="M256 70c-70 0-122 52-122 118 0 86 122 196 122 196s122-110 122-196c0-66-52-118-122-118z" fill="#ffffff"/>
+  <!-- Skateboard deck and wheels inside the pin -->
+  <rect x="176" y="170" width="160" height="34" rx="17" fill="#15803d"/>
+  <circle cx="210" cy="224" r="15" fill="#1d3557"/>
+  <circle cx="302" cy="224" r="15" fill="#1d3557"/>
+</svg>

@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { fireEvent, screen } from '@testing-library/react';
+import { act, fireEvent, screen } from '@testing-library/react';
+import { onlineManager } from '@tanstack/react-query';
 import type { SavedSpot, Spot, WeatherHour, WeatherResponse } from '@skate/shared';
 import { readableTagValue, SpotDetails, spotFacts } from './SpotDetails';
 import { renderWithQuery } from './test-utils';
@@ -112,6 +113,19 @@ describe('SpotDetails', () => {
 
     expect(screen.getByText(/Indoor, so the weather doesn't matter/)).toBeInTheDocument();
     expect(screen.queryByRole('heading', { name: 'Best time this week' })).toBeNull();
+  });
+
+  it('says how old the forecast is when offline', async () => {
+    renderDetails({ ...weather(), fetchedAt: '2026-06-01T11:00:00.000Z' });
+    await screen.findByText(/Dry for 24h\+/);
+
+    act(() => onlineManager.setOnline(false));
+
+    expect(screen.getByText(/Forecast last updated/)).toHaveTextContent(
+      /^Forecast last updated .+\.$/,
+    );
+    // Scores still come from the saved forecast.
+    expect(screen.getByText(/Dry for 24h\+/)).toBeInTheDocument();
   });
 
   it('explains when the forecast is unavailable', async () => {
