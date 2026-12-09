@@ -17,6 +17,11 @@ export interface AccountResponse {
   user: User;
 }
 
+/** GET /api/auth/me. Signed out is a normal answer (user: null), not an error. */
+export interface MeResponse {
+  user: User | null;
+}
+
 export interface Credentials {
   username: string;
   password: string;

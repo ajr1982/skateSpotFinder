@@ -78,6 +78,7 @@ export function MapView({
       maxBounds={WORLD_BOUNDS}
       maxBoundsViscosity={1}
       zoomAnimation={animate}
+      inertia={animate}
       fadeAnimation={animate}
       markerZoomAnimation={animate}
       className="map"
@@ -118,7 +119,22 @@ function MapSetup({ onReady, label }: { onReady: (map: LeafletMap) => void; labe
     map.getPane('overlayPane')?.setAttribute('aria-hidden', 'true');
     // Safe only because markers use keyboard={false}, so nothing in this pane is focusable.
     map.getPane('markerPane')?.setAttribute('aria-hidden', 'true');
+    // Leaflet's zoom buttons are links with role="button", which Enter activates but Space
+    // doesn't. Make Space work like a real button.
+    const zoomControls = container.querySelector('.leaflet-control-zoom');
+    const pressOnSpace = (event: Event) => {
+      if (
+        event instanceof KeyboardEvent &&
+        event.key === ' ' &&
+        event.target instanceof HTMLElement
+      ) {
+        event.preventDefault();
+        event.target.click();
+      }
+    };
+    zoomControls?.addEventListener('keydown', pressOnSpace);
     onReady(map);
+    return () => zoomControls?.removeEventListener('keydown', pressOnSpace);
   }, [map, onReady]);
 
   useEffect(() => {

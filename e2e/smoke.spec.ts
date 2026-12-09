@@ -67,6 +67,32 @@ test('opens spot details from a marker and from the list', async ({ page }) => {
   await expect(page.getByRole('button', { name: /London Plaza, Street spot/ })).toBeFocused();
 });
 
+test('draws each marker where its spot is', async ({ page }) => {
+  await mockApi(page);
+  await page.goto('/');
+  await expect(page.getByText('2 spots in view, 1 good to skate now.')).toBeVisible();
+
+  // The fixture puts the plaza at the centre of the area the map asked for, so its marker
+  // must be at the map's centre. (A CSS override once stacked markers in normal flow, so every
+  // marker after the first was drawn lower than its spot; clicking them opened the wrong spot.)
+  const map = await page.locator('.map').boundingBox();
+  const plaza = await page.locator('.spot-marker.score-badge--go').boundingBox();
+  const park = await page.locator('.spot-marker.score-badge--no').boundingBox();
+  if (!map || !plaza || !park) throw new Error('map or markers missing');
+  const centre = (box: { x: number; y: number; width: number; height: number }) => ({
+    x: box.x + box.width / 2,
+    y: box.y + box.height / 2,
+  });
+  expect(Math.abs(centre(plaza).x - centre(map).x)).toBeLessThan(3);
+  expect(Math.abs(centre(plaza).y - centre(map).y)).toBeLessThan(3);
+  // The skatepark is 0.03° west and 0.002° north. At zoom 13 a degree of longitude is
+  // 256 × 2^13 / 360 ≈ 5825 px, and of latitude about 1.6 times that at London (Mercator).
+  const pxPerDegLon = (256 * 2 ** 13) / 360;
+  const pxPerDegLat = pxPerDegLon / Math.cos((51.5 * Math.PI) / 180);
+  expect(Math.abs(centre(park).x - (centre(map).x - 0.03 * pxPerDegLon))).toBeLessThan(4);
+  expect(Math.abs(centre(park).y - (centre(map).y - 0.002 * pxPerDegLat))).toBeLessThan(4);
+});
+
 test('asks the user to zoom in when the view is too large', async ({ page }) => {
   await mockApi(page);
   await page.goto('/');

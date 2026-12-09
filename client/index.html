@@ -7,6 +7,9 @@
       name="description"
       content='Skate spots near you, with a live "should I skate?" score from the weather.'
     />
+    <!-- The first map tiles are the largest paint: open the connection while the JS loads.
+         crossorigin matches the tiles' CORS requests, so the connection is reused. -->
+    <link rel="preconnect" href="https://tile.openstreetmap.org" crossorigin />
     <meta name="theme-color" content="#1d3557" />
     <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
     <link rel="apple-touch-icon" href="/icons/apple-touch-icon.png" />

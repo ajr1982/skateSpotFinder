@@ -168,9 +168,37 @@ button {
   z-index: 0;
 }
 
-/* The map fills its box, so an outside outline would be clipped. */
+/* The map fills its box, so an outside outline would be clipped, and an inset one is painted
+   under Leaflet's tile panes. So the ring is an overlay above the panes (400) and crosshair
+   (800), below the controls (1000). The dark inner line keeps it visible on orange roads. */
 .leaflet-container:focus-visible {
-  outline-offset: -3px;
+  outline: none;
+}
+
+.leaflet-container:focus-visible::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: 900;
+  pointer-events: none;
+  border: 3px solid var(--color-focus);
+  box-shadow: inset 0 0 0 5px var(--color-text);
+}
+
+/* Leaflet's semi-transparent attribution can fall under 4.5:1 over coloured tiles. */
+.leaflet-control-attribution {
+  background: var(--color-bg);
+}
+
+.leaflet-control-attribution a {
+  color: var(--color-accent);
+}
+
+/* Leaflet's zoom buttons are 30px; match the app's 44px targets on touch screens. */
+.leaflet-touch .leaflet-bar a {
+  width: 44px;
+  height: 44px;
+  line-height: 44px;
 }
 
 .panel {
@@ -610,11 +638,10 @@ button[aria-disabled='true'] {
   margin-top: 0.5rem;
 }
 
-/* Saved spots get a small star badge on the marker's corner, so it doesn't hide the score. */
-.spot-marker-icon {
-  position: relative;
-}
-
+/* Saved spots get a small star badge on the marker's corner, so it doesn't hide the score.
+   It's anchored by Leaflet's own `position: absolute` on the icon. Never override that: with
+   `position: relative`, markers stack in normal flow and every marker after the first is
+   drawn lower than its spot. */
 .spot-marker__saved {
   position: absolute;
   top: 0;
@@ -696,12 +723,22 @@ button[aria-disabled='true'] {
 }
 
 /* Short screens (landscape phones, high zoom): give the map more room. */
-@media (max-height: 500px) {
-  :root {
-    --panel-height: 30vh;
+/* Short and narrow (a landscape phone, or 400% zoom): splitting the height between toolbar,
+   map and panel leaves each a sliver. Let the page scroll instead, with the map at a usable
+   height and the panel below it at its natural height. */
+@media (max-height: 500px) and (max-width: 767px) {
+  .app {
+    height: auto;
+    min-height: 100%;
   }
 
-  .panel--details {
-    --panel-height: 50vh;
+  .map {
+    flex: none;
+    height: 75vh;
+  }
+
+  .panel {
+    height: auto;
+    overflow-y: visible;
   }
 }

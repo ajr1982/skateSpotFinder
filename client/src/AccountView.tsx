@@ -4,6 +4,7 @@ import { validatePassword, validateUsername } from '@skate/shared';
 import type { ImportResult } from './saved/store';
 import { useOnline } from './online';
 import { useAccount, useSignIn, useSignOut } from './saved/useSaved';
+import { closeOnEscape } from './closeOnEscape';
 
 type Mode = 'login' | 'register';
 type Field = 'username' | 'password';
@@ -37,7 +38,7 @@ export function AccountView({ onClose }: AccountViewProps) {
   }, [signedIn]);
 
   return (
-    <div className="account">
+    <div className="account" onKeyDown={closeOnEscape(onClose)}>
       <button type="button" className="details__back" onClick={onClose}>
         <span aria-hidden="true">← </span>Back to spots
       </button>
@@ -96,8 +97,20 @@ function SignInForm({ onSignedIn }: { onSignedIn: (imported: ImportResult) => vo
     // Cleared first, so the same error twice in a row is announced again.
     flushSync(() => setError(''));
     // Sign-in checks the password against the account; only new accounts need the rules.
-    const usernameError = mode === 'register' ? validateUsername(username) : null;
-    const passwordError = mode === 'register' ? validatePassword(password) : null;
+    // Signing in only needs both fields filled; an empty one would otherwise come back from the
+    // server as "Wrong username or password", which points at the wrong problem.
+    const usernameError =
+      mode === 'register'
+        ? validateUsername(username)
+        : username.trim() === ''
+          ? 'Enter your username.'
+          : null;
+    const passwordError =
+      mode === 'register'
+        ? validatePassword(password)
+        : password === ''
+          ? 'Enter your password.'
+          : null;
     const problem = usernameError ?? passwordError;
     if (!problem && !online) {
       showError(

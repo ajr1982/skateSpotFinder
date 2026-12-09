@@ -10,6 +10,7 @@ import {
 import type { LatLon } from './geo';
 import { NoteField } from './NoteField';
 import { saveErrorMessage } from './saved/useSaved';
+import { closeOnEscape } from './closeOnEscape';
 
 interface AddSpotViewProps {
   /** Where the crosshair is: the centre of the map. */
@@ -82,7 +83,12 @@ export function AddSpotView({ getCentre, pin, onSave, onCancel }: AddSpotViewPro
   }
 
   return (
-    <form className="add-spot" onSubmit={(event) => void handleSubmit(event)} noValidate>
+    <form
+      className="add-spot"
+      onSubmit={(event) => void handleSubmit(event)}
+      onKeyDown={closeOnEscape(onCancel)}
+      noValidate
+    >
       <button type="button" className="details__back" onClick={onCancel}>
         <span aria-hidden="true">← </span>Cancel
       </button>
@@ -93,7 +99,10 @@ export function AddSpotView({ getCentre, pin, onSave, onCancel }: AddSpotViewPro
         Move the map so the crosshair is on the spot. You can drag it, click the spot, use the arrow
         keys on the map, or search for a place.
       </p>
-      {pin && <p className="field-hint">Pin at {pin}.</p>}
+      {/* Always mounted and live, so moving the map by keyboard says where the pin is now. */}
+      <p className="field-hint" id="add-spot-pin" aria-live="polite">
+        {pin ? `Pin at ${pin}.` : ''}
+      </p>
 
       <label htmlFor="add-spot-name">Name</label>
       <input

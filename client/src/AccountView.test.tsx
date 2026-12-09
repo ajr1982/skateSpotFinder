@@ -10,7 +10,7 @@ function stubApi({ loginStatus = 200 } = {}) {
   let user: { username: string } | null = null;
   const fetch = vi.fn(async (url: string, init?: RequestInit) => {
     if (url === '/api/auth/me') {
-      return user ? Response.json({ user }) : Response.json({ error: 'no' }, { status: 401 });
+      return Response.json({ user });
     }
     if (url === '/api/auth/login' || url === '/api/auth/register') {
       if (loginStatus !== 200) {
@@ -38,6 +38,21 @@ describe('AccountView', () => {
     fireEvent.change(screen.getByLabelText('Username'), { target: { value: username } });
     fireEvent.change(screen.getByLabelText('Password'), { target: { value: password } });
   };
+
+  it('asks for a missing username or password instead of sending the sign-in', () => {
+    const fetch = stubApi();
+    renderWithQuery(<AccountView onClose={vi.fn()} />);
+
+    fill('', 'correct horse');
+    fireEvent.click(screen.getByRole('button', { name: 'Sign in' }));
+    expect(screen.getByRole('alert')).toHaveTextContent('Enter your username.');
+    expect(screen.getByLabelText('Username')).toHaveAttribute('aria-invalid', 'true');
+
+    fill('alex', '');
+    fireEvent.click(screen.getByRole('button', { name: 'Sign in' }));
+    expect(screen.getByRole('alert')).toHaveTextContent('Enter your password.');
+    expect(fetch).not.toHaveBeenCalledWith('/api/auth/login', expect.anything());
+  });
 
   it('signs in, then shows who is signed in', async () => {
     stubApi();

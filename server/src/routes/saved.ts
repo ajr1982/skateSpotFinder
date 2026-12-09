@@ -10,7 +10,8 @@ import {
   type SpotTags,
 } from '@skate/shared';
 import type { SessionStore, SessionUser } from '../auth/sessions.js';
-import type { Db } from '../db.js';
+import type { InArgs } from '@libsql/client';
+import { isUniqueViolation, rowsOf, type AccountsDb } from '../accountsDb.js';
 import { currentUser } from './auth.js';
 
 interface Row {
@@ -33,65 +34,94 @@ export const MAX_SAVED_PER_USER = 1000;
 
 export function registerSavedRoutes(
   app: FastifyInstance,
-  deps: { db: Db; sessions: SessionStore; now: () => Date },
+  deps: { accounts: AccountsDb; sessions: SessionStore; now: () => Date },
 ): void {
-  const { db, sessions, now } = deps;
+  const { accounts, sessions, now } = deps;
   const COLUMNS = 'id, osm_id, name, kind, lat, lon, tags_json, note, created_at';
-  const list = db.prepare<[number], Row>(
-    `SELECT ${COLUMNS} FROM saved_spots WHERE user_id = ? ORDER BY created_at, id`,
-  );
-  const byId = db.prepare<[number, number], Row>(
-    `SELECT ${COLUMNS} FROM saved_spots WHERE id = ? AND user_id = ?`,
-  );
-  const byOsmId = db.prepare<[string, number], Row>(
-    `SELECT ${COLUMNS} FROM saved_spots WHERE osm_id = ? AND user_id = ?`,
-  );
-  const insert = db.prepare(`
-    INSERT INTO saved_spots (user_id, osm_id, name, kind, lat, lon, tags_json, note, created_at)
-    VALUES (@userId, @osmId, @name, @kind, @lat, @lon, @tagsJson, @note, @createdAt)
-  `);
-  const update = db.prepare<[string | null, string | null, number, number]>(`
-    UPDATE saved_spots SET name = COALESCE(?, name), note = COALESCE(?, note)
-    WHERE id = ? AND user_id = ?
-  `);
-  const count = db.prepare<[number], { n: number }>(
-    'SELECT COUNT(*) AS n FROM saved_spots WHERE user_id = ?',
-  );
-  const remove = db.prepare<[number, number]>(
-    'DELETE FROM saved_spots WHERE id = ? AND user_id = ?',
-  );
+
+  async function select(where: string, args: InArgs): Promise<Row[]> {
+    return rowsOf<Row>(
+      await accounts.execute({ sql: `SELECT ${COLUMNS} FROM saved_spots WHERE ${where}`, args }),
+    );
+  }
+  const byId = async (id: number, userId: number) =>
+    (await select('id = ? AND user_id = ?', [id, userId]))[0];
+  const byOsmId = async (osmId: string, userId: number) =>
+    (await select('osm_id = ? AND user_id = ?', [osmId, userId]))[0];
+
+  /**
+   * Inserts unless the user is at the cap, in one statement: no separate count-then-insert,
+   * so two saves at once can't both slip under the cap, and no transaction is needed.
+   * Returns the new id, or null at the cap.
+   */
+  async function insertUnderCap(userId: number, spot: NewSavedSpot): Promise<number | null> {
+    const result = await accounts.execute({
+      sql: `INSERT INTO saved_spots
+              (user_id, osm_id, name, kind, lat, lon, tags_json, note, created_at)
+            SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?
+            WHERE (SELECT COUNT(*) FROM saved_spots WHERE user_id = ?) < ?`,
+      args: [
+        userId,
+        spot.osmId,
+        spot.name,
+        spot.kind,
+        spot.lat,
+        spot.lon,
+        JSON.stringify(spot.tags),
+        spot.note,
+        now().getTime(),
+        userId,
+        MAX_SAVED_PER_USER,
+      ],
+    });
+    // Check rowsAffected, not lastInsertRowid: a skipped insert can still report an old id.
+    return result.rowsAffected === 0 ? null : Number(result.lastInsertRowid);
+  }
 
   /** Every saved-spot route needs a signed-in user; stops the request with 401 otherwise. */
-  function requireUser(request: FastifyRequest, reply: FastifyReply): SessionUser | null {
-    const user = currentUser(request, sessions);
+  async function requireUser(
+    request: FastifyRequest,
+    reply: FastifyReply,
+  ): Promise<SessionUser | null> {
+    const user = await currentUser(request, sessions);
     if (!user) void reply.code(401).send({ error: 'Sign in to use saved spots.' });
     return user;
   }
 
   app.get<{ Reply: SavedSpotsResponse | ApiError }>('/api/saved', async (request, reply) => {
-    const user = requireUser(request, reply);
+    const user = await requireUser(request, reply);
     if (!user) return reply;
-    return { spots: list.all(user.id).map(toSavedSpot) };
+    const rows = await select('user_id = ? ORDER BY created_at, id', [user.id]);
+    return { spots: rows.map(toSavedSpot) };
   });
 
   app.post<{ Reply: SavedSpot | ApiError }>('/api/saved', async (request, reply) => {
-    const user = requireUser(request, reply);
+    const user = await requireUser(request, reply);
     if (!user) return reply;
     const result = validateNewSavedSpot(request.body);
     if (!result.ok) return reply.code(400).send({ error: result.error });
+    const { osmId } = result.value;
 
     // Saving an OSM spot that's already saved returns the existing one, so importing a
     // device's spots on sign-in can be retried safely.
-    const existing = result.value.osmId ? byOsmId.get(result.value.osmId, user.id) : undefined;
+    const existing = osmId ? await byOsmId(osmId, user.id) : undefined;
     if (existing) return reply.code(200).send(toSavedSpot(existing));
-    if ((count.get(user.id)?.n ?? 0) >= MAX_SAVED_PER_USER) {
+
+    let id: number | null;
+    try {
+      id = await insertUnderCap(user.id, result.value);
+    } catch (error) {
+      // Two saves of the same OSM spot at once: the loser returns the winner's row.
+      const winner = osmId && isUniqueViolation(error) ? await byOsmId(osmId, user.id) : undefined;
+      if (winner) return reply.code(200).send(toSavedSpot(winner));
+      throw error;
+    }
+    if (id === null) {
       return reply
         .code(409)
         .send({ error: `You can save up to ${MAX_SAVED_PER_USER} spots. Remove some first.` });
     }
-
-    const id = Number(insert.run(toParams(user.id, result.value, now())).lastInsertRowid);
-    const row = byId.get(id, user.id);
+    const row = await byId(id, user.id);
     if (!row) throw new Error('Saved spot vanished after insert');
     return reply.code(201).send(toSavedSpot(row));
   });
@@ -99,44 +129,42 @@ export function registerSavedRoutes(
   app.patch<IdParams & { Reply: SavedSpot | ApiError }>(
     '/api/saved/:id',
     async (request, reply) => {
-      const user = requireUser(request, reply);
+      const user = await requireUser(request, reply);
       if (!user) return reply;
       const id = parseId(request.params.id);
       const result = validateSavedSpotPatch(request.body);
       if (!result.ok) return reply.code(400).send({ error: result.error });
 
-      if (id !== null)
-        update.run(result.value.name ?? null, result.value.note ?? null, id, user.id);
+      if (id !== null) {
+        await accounts.execute({
+          sql: `UPDATE saved_spots SET name = COALESCE(?, name), note = COALESCE(?, note)
+                WHERE id = ? AND user_id = ?`,
+          args: [result.value.name ?? null, result.value.note ?? null, id, user.id],
+        });
+      }
       // Someone else's spot is "not found" too, so ids don't reveal what exists.
-      const row = id === null ? undefined : byId.get(id, user.id);
+      const row = id === null ? undefined : await byId(id, user.id);
       if (!row) return reply.code(404).send({ error: 'Saved spot not found.' });
       return toSavedSpot(row);
     },
   );
 
   app.delete<IdParams>('/api/saved/:id', async (request, reply) => {
-    const user = requireUser(request, reply);
+    const user = await requireUser(request, reply);
     if (!user) return reply;
     const id = parseId(request.params.id);
-    if (id === null || remove.run(id, user.id).changes === 0) {
-      return reply.code(404).send({ error: 'Saved spot not found.' });
-    }
+    const removed =
+      id === null
+        ? 0
+        : (
+            await accounts.execute({
+              sql: 'DELETE FROM saved_spots WHERE id = ? AND user_id = ?',
+              args: [id, user.id],
+            })
+          ).rowsAffected;
+    if (removed === 0) return reply.code(404).send({ error: 'Saved spot not found.' });
     return reply.code(204).send();
   });
-}
-
-function toParams(userId: number, spot: NewSavedSpot, createdAt: Date) {
-  return {
-    userId,
-    osmId: spot.osmId,
-    name: spot.name,
-    kind: spot.kind,
-    lat: spot.lat,
-    lon: spot.lon,
-    tagsJson: JSON.stringify(spot.tags),
-    note: spot.note,
-    createdAt: createdAt.getTime(),
-  };
 }
 
 function toSavedSpot(row: Row): SavedSpot {

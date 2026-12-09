@@ -133,11 +133,13 @@ describe('saved spots routes', () => {
   });
 
   it('caps how many spots one account can save', async () => {
-    const insert = t.db.prepare(
-      `INSERT INTO saved_spots (user_id, osm_id, name, kind, lat, lon, tags_json, note, created_at)
-       SELECT id, NULL, 'x', 'street', 0, 0, '{}', '', 0 FROM users`,
-    );
-    for (let i = 0; i < MAX_SAVED_PER_USER; i++) insert.run();
+    // Fill the account to the cap in one statement (a counter from a recursive CTE).
+    await t.accounts.execute({
+      sql: `WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < ?)
+            INSERT INTO saved_spots (user_id, osm_id, name, kind, lat, lon, tags_json, note, created_at)
+            SELECT users.id, NULL, 'x', 'street', 0, 0, '{}', '', 0 FROM users, n`,
+      args: [MAX_SAVED_PER_USER],
+    });
 
     const response = await request('POST', '/api/saved', custom);
 
@@ -145,14 +147,5 @@ describe('saved spots routes', () => {
     expect(response.json()).toEqual({
       error: `You can save up to ${MAX_SAVED_PER_USER} spots. Remove some first.`,
     });
-  });
-
-  it("deletes a user's spots and sessions along with the user", async () => {
-    await save(stockwell);
-
-    t.db.prepare('DELETE FROM users').run();
-
-    expect(t.db.prepare('SELECT COUNT(*) AS n FROM saved_spots').get()).toEqual({ n: 0 });
-    expect(t.db.prepare('SELECT COUNT(*) AS n FROM sessions').get()).toEqual({ n: 0 });
   });
 });

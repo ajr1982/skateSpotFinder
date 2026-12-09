@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { flushSync } from 'react-dom';
 import { isCustomSpot, isYes, type SavedSpot, type Spot } from '@skate/shared';
 import { BestTimeStrip } from './BestTimeStrip';
@@ -8,6 +8,7 @@ import { formatUpdatedAt, useOnline } from './online';
 import { scoreDisplay, scoreOne, useSpotWeather } from './scoring';
 import { kindLabel } from './SpotList';
 import { saveErrorMessage } from './saved/useSaved';
+import { closeOnEscape } from './closeOnEscape';
 
 interface SpotDetailsProps {
   spot: Spot;
@@ -44,15 +45,8 @@ export function SpotDetails({
     heading.current?.focus();
   }, [spot.id]);
 
-  function handleKeyDown(event: KeyboardEvent) {
-    // Not from a text field: Escape there often just dismisses autocomplete, and closing the
-    // details would throw away a note being typed.
-    const target = event.target as HTMLElement;
-    if (event.key === 'Escape' && !target.matches('input, textarea')) onBack();
-  }
-
   return (
-    <div className="details" onKeyDown={handleKeyDown}>
+    <div className="details" onKeyDown={closeOnEscape(onBack)}>
       <button type="button" className="details__back" onClick={onBack}>
         <span aria-hidden="true">← </span>Back to spots
       </button>

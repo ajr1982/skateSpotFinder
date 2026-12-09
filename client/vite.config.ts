@@ -1,8 +1,15 @@
+import { readFileSync } from 'node:fs';
 import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
 import { VitePWA } from 'vite-plugin-pwa';
 
 const SEVEN_DAYS = 7 * 24 * 60 * 60;
+
+// The production Content-Security-Policy, read from the same _headers file Cloudflare uses,
+// so `vite preview` (and the offline and screenshot e2e runs on it) work under the real policy.
+const productionCsp = /^\s*Content-Security-Policy:\s*(.+)$/m.exec(
+  readFileSync(new URL('./public/_headers', import.meta.url), 'utf8'),
+)?.[1];
 
 export default defineConfig({
   plugins: [
@@ -68,6 +75,7 @@ export default defineConfig({
     },
   },
   preview: {
+    headers: productionCsp ? { 'Content-Security-Policy': productionCsp } : {},
     proxy: {
       '/api': 'http://127.0.0.1:3000',
     },

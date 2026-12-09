@@ -112,9 +112,12 @@ describe('PlaceSearch', () => {
 
     search('Brighton');
     const result = await screen.findByRole('button', { name: /Brighton, England/ });
-    fireEvent.keyDown(result, { key: 'Escape' });
+    // fireEvent returns false when the default action was prevented: the search input's own
+    // Escape would also clear the text.
+    expect(fireEvent.keyDown(result, { key: 'Escape' })).toBe(false);
 
     expect(screen.queryByRole('list', { name: 'Search results' })).not.toBeInTheDocument();
+    expect(screen.getByLabelText('Search for a town or city')).toHaveValue('Brighton');
     expect(screen.getByLabelText('Search for a town or city')).toHaveFocus();
   });
 

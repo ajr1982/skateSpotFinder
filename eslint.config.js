@@ -21,6 +21,8 @@ export default tseslint.config(
       'server/**/*.ts',
       'shared/**/*.ts',
       'e2e/**/*.ts',
+      'deploy/**/*.ts',
+      'functions/**/*.ts',
       'scripts/**/*.mjs',
       '*.config.{js,ts}',
     ],

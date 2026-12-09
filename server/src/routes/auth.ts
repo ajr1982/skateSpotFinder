@@ -6,12 +6,13 @@ import {
   validatePassword,
   validateUsername,
   type AccountResponse,
+  type MeResponse,
   type ApiError,
 } from '@skate/shared';
 import { dummyHash, hashPassword, verifyPassword } from '../auth/password.js';
 import { SESSION_TTL_MS, type SessionStore, type SessionUser } from '../auth/sessions.js';
 import { createAttemptThrottle } from '../auth/throttle.js';
-import type { Db } from '../db.js';
+import { isUniqueViolation, rowsOf, type AccountsDb } from '../accountsDb.js';
 
 export const SESSION_COOKIE = 'session';
 const WINDOW_MS = 15 * 60 * 1000;
@@ -20,15 +21,17 @@ const WINDOW_MS = 15 * 60 * 1000;
 // hobby app that's better than unlimited guessing; a bigger app might add a CAPTCHA instead.
 const MAX_FAILED_LOGINS = 10;
 // Per client IP, across sign-in and sign-up: stops one client spraying random usernames (each
-// costing a 19 MiB argon2 hash) or creating accounts in bulk. request.ip is only the real
-// client once Fastify's trustProxy is set for the host's proxy (milestone 7).
+// costing a 19 MiB argon2 hash) or creating accounts in bulk. In production the real client IP
+// comes from the edge proxy (see clientIp in proxy.ts).
 const MAX_AUTH_ATTEMPTS_PER_IP = 30;
 const TOO_MANY = 'Too many sign-in attempts. Wait 15 minutes and try again.';
 // One message for an unknown username and a wrong password, so neither confirms an account.
 const BAD_LOGIN = 'Wrong username or password.';
 
 interface AuthDeps {
-  db: Db;
+  accounts: AccountsDb;
+  /** The client's IP address, from the edge proxy when there is one. */
+  clientIp: (request: FastifyRequest) => string;
   sessions: SessionStore;
   now: () => Date;
   secureCookies: boolean;
@@ -37,27 +40,36 @@ interface AuthDeps {
 type AuthReply = { Reply: AccountResponse | ApiError };
 
 export function registerAuthRoutes(app: FastifyInstance, deps: AuthDeps): void {
-  const { db, sessions, now } = deps;
+  const { accounts, sessions, now } = deps;
   const byUsername = createAttemptThrottle(now, MAX_FAILED_LOGINS, WINDOW_MS);
   const byIp = createAttemptThrottle(now, MAX_AUTH_ATTEMPTS_PER_IP, WINDOW_MS);
 
   /** Counts the attempt up front (before the slow hash), so parallel requests can't skip it. */
   function allowAttemptFrom(request: FastifyRequest): boolean {
-    if (byIp.isBlocked(request.ip)) return false;
-    byIp.record(request.ip);
+    const ip = deps.clientIp(request);
+    if (byIp.isBlocked(ip)) return false;
+    byIp.record(ip);
     return true;
   }
-  const insertUser = db.prepare<[string, string, number]>(
-    'INSERT INTO users (username, password_hash, created_at) VALUES (?, ?, ?)',
-  );
-  const findUser = db.prepare<[string], { id: number; password_hash: string }>(
-    'SELECT id, password_hash FROM users WHERE username = ?',
-  );
 
-  function startSession(request: FastifyRequest, reply: FastifyReply, userId: number): void {
+  async function findUser(username: string) {
+    const [user] = rowsOf<{ id: number; password_hash: string }>(
+      await accounts.execute({
+        sql: 'SELECT id, password_hash FROM users WHERE username = ?',
+        args: [username],
+      }),
+    );
+    return user;
+  }
+
+  async function startSession(
+    request: FastifyRequest,
+    reply: FastifyReply,
+    userId: number,
+  ): Promise<void> {
     // Replace any session this browser already had rather than leave it live in the table.
-    sessions.destroy(request.cookies[SESSION_COOKIE]);
-    reply.setCookie(SESSION_COOKIE, sessions.create(userId), {
+    await sessions.destroy(request.cookies[SESSION_COOKIE]);
+    reply.setCookie(SESSION_COOKIE, await sessions.create(userId), {
       httpOnly: true, // page scripts can't read it, so an XSS bug can't steal the session
       sameSite: 'lax', // not sent on cross-site POSTs, the main CSRF defence
       secure: deps.secureCookies,
@@ -74,12 +86,18 @@ export function registerAuthRoutes(app: FastifyInstance, deps: AuthDeps): void {
     if (!allowAttemptFrom(request)) return reply.code(429).send({ error: TOO_MANY });
 
     const username = normalizeUsername(request.body.username);
-    if (findUser.get(username)) return reply.code(409).send({ error: 'That username is taken.' });
+    if (await findUser(username)) {
+      return reply.code(409).send({ error: 'That username is taken.' });
+    }
 
     const hash = await hashPassword(request.body.password);
     let userId: number;
     try {
-      userId = Number(insertUser.run(username, hash, now().getTime()).lastInsertRowid);
+      const inserted = await accounts.execute({
+        sql: 'INSERT INTO users (username, password_hash, created_at) VALUES (?, ?, ?)',
+        args: [username, hash, now().getTime()],
+      });
+      userId = Number(inserted.lastInsertRowid);
     } catch (error) {
       // Two sign-ups for the same name at once: the second loses the UNIQUE race.
       if (isUniqueViolation(error)) {
@@ -87,7 +105,7 @@ export function registerAuthRoutes(app: FastifyInstance, deps: AuthDeps): void {
       }
       throw error;
     }
-    startSession(request, reply, userId);
+    await startSession(request, reply, userId);
     return reply.code(201).send({ user: { username } });
   });
 
@@ -108,43 +126,39 @@ export function registerAuthRoutes(app: FastifyInstance, deps: AuthDeps): void {
     // Counted as a failure until proven otherwise (reset below on success).
     byUsername.record(username);
 
-    const user = findUser.get(username);
+    const user = await findUser(username);
     const valid = await verifyPassword(
       request.body.password,
       user?.password_hash ?? (await dummyHash()),
     );
     if (!user || !valid) return reply.code(401).send({ error: BAD_LOGIN });
     byUsername.reset(username);
-    startSession(request, reply, user.id);
+    await startSession(request, reply, user.id);
     return { user: { username } };
   });
 
   app.post('/api/auth/logout', async (request, reply) => {
-    sessions.destroy(request.cookies[SESSION_COOKIE]);
+    await sessions.destroy(request.cookies[SESSION_COOKIE]);
     reply.clearCookie(SESSION_COOKIE, { path: '/api' });
     return reply.code(204).send();
   });
 
-  app.get<AuthReply>('/api/auth/me', async (request, reply) => {
-    const user = sessions.find(request.cookies[SESSION_COOKIE]);
-    if (!user) return reply.code(401).send({ error: 'Not signed in.' });
-    return { user: { username: user.username } };
+  // Signed out is a normal answer here, not a 401: the app asks on every load, and an error
+  // status would put a red line in every signed-out visitor's console.
+  app.get<{ Reply: MeResponse }>('/api/auth/me', async (request) => {
+    const user = await sessions.find(request.cookies[SESSION_COOKIE]);
+    return { user: user ? { username: user.username } : null };
   });
 }
 
 /** The signed-in user for a request, or null. */
-export function currentUser(request: FastifyRequest, sessions: SessionStore): SessionUser | null {
+export function currentUser(
+  request: FastifyRequest,
+  sessions: SessionStore,
+): Promise<SessionUser | null> {
   return sessions.find(request.cookies[SESSION_COOKIE]);
 }
 
 function badRequest(reply: FastifyReply, error: string) {
   return reply.code(400).send({ error });
-}
-
-function isUniqueViolation(error: unknown): boolean {
-  return (
-    typeof error === 'object' &&
-    error !== null &&
-    (error as { code?: unknown }).code === 'SQLITE_CONSTRAINT_UNIQUE'
-  );
 }

@@ -1,6 +1,7 @@
 import type { TimelineDay, TimeWindow } from '@skate/shared';
 
-const DAY_MS = 24 * 60 * 60 * 1000;
+const HOUR_MS = 60 * 60 * 1000;
+const DAY_MS = 24 * HOUR_MS;
 
 // Times are shown in the spot's local time: shift by its UTC offset, then format as UTC.
 // A fixed en-GB locale keeps the 24-hour clock and labels consistent (the UI is English-only).
@@ -62,12 +63,26 @@ export function windowHeadline(
  */
 export function daySummary(day: TimelineDay, utcOffsetSeconds: number): string {
   if (day.hours.every((hour) => hour === null || hour.result === null)) return 'No forecast';
-  if (day.goWindows.length === 0) return 'No Go hours';
-  const ranges = day.goWindows.map(
-    (goWindow) =>
-      `${formatHour(goWindow.start, utcOffsetSeconds)} to ${dayRangeEnd(goWindow.end, day.start, utcOffsetSeconds)}`,
-  );
-  return `Go ${ranges.join(', ')}`;
+  const range = (window: Pick<TimeWindow, 'start' | 'end'>) =>
+    `${formatHour(window.start, utcOffsetSeconds)} to ${dayRangeEnd(window.end, day.start, utcOffsetSeconds)}`;
+  const go =
+    day.goWindows.length === 0 ? 'No Go hours' : `Go ${day.goWindows.map(range).join(', ')}`;
+  // The strip shows every hour's label; the text gives at least Go and Maybe, so a mostly-Maybe
+  // day isn't read out the same as an all-No one.
+  const maybe = maybeWindows(day);
+  return maybe.length === 0 ? go : `${go}; Maybe ${maybe.map(range).join(', ')}`;
+}
+
+/** Runs of consecutive Maybe hours in a day (end exclusive, like goWindows). */
+function maybeWindows(day: TimelineDay): Array<{ start: number; end: number }> {
+  const windows: Array<{ start: number; end: number }> = [];
+  for (const hour of day.hours) {
+    if (hour?.result?.label !== 'Maybe') continue;
+    const last = windows.at(-1);
+    if (last && last.end === hour.time) last.end = hour.time + HOUR_MS;
+    else windows.push({ start: hour.time, end: hour.time + HOUR_MS });
+  }
+  return windows;
 }
 
 /** The end of a window: just the time when it ends the same day, else with the day too. */

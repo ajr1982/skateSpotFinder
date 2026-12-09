@@ -1,0 +1,29 @@
+# Render Blueprint for the API (https://render.com/docs/blueprint-spec).
+# The site itself is on Cloudflare Pages, which forwards /api here (see deploy/proxy.ts).
+services:
+  - type: web
+    name: skate-spot-finder-api
+    runtime: node
+    plan: free
+    region: frankfurt
+    # NODE_ENV=production below means npm ci skips dev dependencies (the client's build tools),
+    # which is why tsx is a runtime dependency of the server.
+    buildCommand: npm ci
+    startCommand: npm run start -w server
+    healthCheckPath: /api/health
+    # Deploy only after the GitHub checks (CI) pass.
+    autoDeployTrigger: checksPass
+    envVars:
+      - key: NODE_VERSION
+        value: '24'
+      - key: NODE_ENV
+        value: production
+      - key: HOST
+        value: 0.0.0.0
+      # Secrets: entered in Render's dashboard, never committed.
+      - key: PROXY_SECRET
+        sync: false
+      - key: TURSO_DATABASE_URL
+        sync: false
+      - key: TURSO_AUTH_TOKEN
+        sync: false

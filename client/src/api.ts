@@ -1,5 +1,6 @@
 import type {
   AccountResponse,
+  MeResponse,
   ApiError,
   BBox,
   Credentials,
@@ -36,8 +37,9 @@ export async function fetchPlaces(query: string, signal?: AbortSignal): Promise<
 /** The signed-in user, or null when nobody is signed in. */
 export async function fetchAccount(signal?: AbortSignal): Promise<User | null> {
   try {
-    return (await getJson<AccountResponse>('/api/auth/me', signal)).user;
+    return (await getJson<MeResponse>('/api/auth/me', signal)).user;
   } catch (error) {
+    // Older servers answered 401 when signed out; still treat that as signed out.
     if (error instanceof ApiRequestError && error.status === 401) return null;
     throw error;
   }
@@ -88,7 +90,7 @@ async function request(url: string, init?: RequestInit): Promise<Response> {
 async function getJson<T>(url: string, signal?: AbortSignal): Promise<T> {
   const response = await request(url, { signal });
   if (!response.ok) throw new ApiRequestError(await errorMessage(response), response.status);
-  return (await response.json()) as T;
+  return readJson<T>(response);
 }
 
 async function sendJson<T = void>(method: string, url: string, body?: unknown): Promise<T> {
@@ -100,7 +102,19 @@ async function sendJson<T = void>(method: string, url: string, body?: unknown): 
   });
   if (!response.ok) throw new ApiRequestError(await errorMessage(response), response.status);
   // 204 No Content has no body to parse.
-  return (response.status === 204 ? undefined : await response.json()) as T;
+  return (response.status === 204 ? undefined : await readJson<T>(response)) as T;
+}
+
+/**
+ * The body as JSON, or a readable error if it isn't JSON. In production, if the edge proxy is
+ * skipped (e.g. past Cloudflare's free daily limit), /api falls through to the static site and
+ * answers with index.html; parsing that would surface "Unexpected token '<'" in the UI.
+ */
+async function readJson<T>(response: Response): Promise<T> {
+  if (!(response.headers.get('content-type') ?? '').includes('json')) {
+    throw new ApiRequestError('The server is unavailable right now. Try again later.', 503);
+  }
+  return (await response.json()) as T;
 }
 
 async function errorMessage(response: Response): Promise<string> {

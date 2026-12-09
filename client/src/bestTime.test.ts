@@ -103,6 +103,28 @@ describe('daySummary', () => {
     ).toBe('Go 10:00 to 16:00, 22:00 to 24:00');
   });
 
+  it('adds the Maybe ranges, so a mostly-Maybe day is told apart from an all-No one', () => {
+    const withMaybe = day([
+      { start: dayStart + 12 * HOUR_MS, end: dayStart + 13 * HOUR_MS, hours: 1 },
+    ]);
+    for (const hour of [9, 10, 11, 20]) {
+      withMaybe.hours[hour] = {
+        time: dayStart + hour * HOUR_MS,
+        result: { score: 50, label: 'Maybe', reason: '' },
+      };
+    }
+    expect(daySummary(withMaybe, 0)).toBe(
+      'Go 12:00 to 13:00; Maybe 09:00 to 12:00, 20:00 to 21:00',
+    );
+
+    const onlyMaybe = day([]);
+    onlyMaybe.hours[15] = {
+      time: dayStart + 15 * HOUR_MS,
+      result: { score: 50, label: 'Maybe', reason: '' },
+    };
+    expect(daySummary(onlyMaybe, 0)).toBe('No Go hours; Maybe 15:00 to 16:00');
+  });
+
   it('says when a day has no Go hours, or no forecast at all', () => {
     expect(daySummary(day([]), 0)).toBe('No Go hours');
     expect(daySummary(day([], false), 0)).toBe('No forecast');

@@ -2,7 +2,61 @@
 
 A map of skate parks and street spots near you, each with a live "should I skate?" score based on current and recent weather. Installable as a PWA. Built with free, keyless APIs (OpenStreetMap Overpass, Open-Meteo).
 
-> Status: milestone 6 (PWA and offline) complete. Search for a town or use your location to see skate spots from OpenStreetMap. Each spot gets a **Go / Maybe / Wait / No** score with a short reason (e.g. "Dry for 5h, light wind"), on the map and in a keyboard-friendly list sorted best first. Choose a spot for its details (surface, lighting, opening hours, distance, OSM link) and a 7-day hourly "best time" strip with the next good window. Save spots with a private note, or add your own spot that isn't on OSM. Saved spots work without an account (stored on the device), and signing in keeps them across devices. It installs as an app, and works offline with the spots, forecasts and map you last viewed. Polish and deployment come next (see `SPEC.md`).
+**Live demo:** _coming soon: link added after the first deploy_
+
+Search for a town or use your location to see skate spots from OpenStreetMap. Each spot gets a **Go / Maybe / Wait / No** score with a short reason (e.g. "Dry for 5h, light wind"), on the map and in a keyboard-friendly list sorted best first. Choose a spot for its details (surface, lighting, opening hours, distance, OSM link) and a 7-day hourly "best time" strip with the next good window. Save spots with a private note, or add your own spot that isn't on OSM. Saved spots work without an account (stored on the device), and signing in keeps them across devices. It installs as an app, and works offline with the spots, forecasts and map you last viewed.
+
+<p>
+  <img src="docs/screenshots/mobile-list.png" alt="Phone: map of London with coloured score markers, and a list of spots sorted best first" width="200" />
+  <img src="docs/screenshots/mobile-details.png" alt="Phone: a spot's details with its score and the 7-day best-time strip" width="200" />
+  <img src="docs/screenshots/mobile-offline.png" alt="Phone: offline, showing stored spots with a Last updated note and an Offline badge" width="200" />
+</p>
+<img src="docs/screenshots/desktop-details.png" alt="Desktop: the map beside a spot's details and best-time strip" width="820" />
+
+_Screenshots use sample spots and weather (`npm run screenshots`), so they're repeatable._
+
+## Architecture
+
+```mermaid
+flowchart LR
+  subgraph Browser
+    UI["React app<br/>(scores spots itself)"]
+    SW["Service worker<br/>(app shell, map tiles)"]
+    QC[("Query cache<br/>localStorage")]
+    IDB[("Saved spots<br/>IndexedDB")]
+  end
+  subgraph CF["Cloudflare Pages"]
+    Static["Static app"]
+    Fn["Function: /api/* proxy"]
+  end
+  subgraph Render["Render (free)"]
+    API["Fastify API"]
+    Cache[("SQLite cache<br/>(disposable)")]
+  end
+  Turso[("Turso<br/>accounts, sessions,<br/>saved spots")]
+  OSM["Overpass (OSM)"]
+  Meteo["Open-Meteo<br/>forecast, geocoding"]
+  Tiles["OSM tiles"]
+
+  UI --> Static
+  UI -- "/api (same origin)" --> Fn
+  Fn -- "secret header + client IP" --> API
+  API --> Cache
+  API --> Turso
+  API --> OSM
+  API --> Meteo
+  UI -.-> SW
+  SW --> Tiles
+  UI --- QC
+  UI --- IDB
+```
+
+- **The browser never calls the upstream APIs.** Everything goes through our server, which caches and sends a descriptive User-Agent.
+- **Scoring runs in the browser** from the hourly forecast, using pure code in `shared/` that the server's tests use too. So scores update every minute, and offline.
+- **One origin.** Cloudflare serves the app and forwards `/api` to the API, so the session cookie is first-party.
+- **Where data lives:**
+  - Accounts are in Turso.
+  - The upstream cache is a local SQLite file on the API host. Losing it only means fetching again.
 
 ## Run it locally
 
@@ -15,12 +69,15 @@ npm run dev        # API on http://localhost:3000, app on http://localhost:5173
 
 Optional server environment variables:
 
-| Variable       | Default                                   | Purpose                                                  |
-| -------------- | ----------------------------------------- | -------------------------------------------------------- |
-| `PORT`, `HOST` | `3000`, `127.0.0.1`                       | Where the API listens                                    |
-| `DB_PATH`      | `server/data/skate.db`                    | SQLite file (upstream cache, accounts, saved spots)      |
-| `NODE_ENV`     |                                           | `production` marks the session cookie `Secure` (HTTPS)   |
-| `OVERPASS_URL` | `https://overpass-api.de/api/interpreter` | Point at an Overpass mirror if the main instance is busy |
+| Variable             | Default                                   | Purpose                                                                            |
+| -------------------- | ----------------------------------------- | ---------------------------------------------------------------------------------- |
+| `PORT`, `HOST`       | `3000`, `127.0.0.1`                       | Where the API listens                                                              |
+| `DB_PATH`            | `server/data/skate.db`                    | SQLite file for the upstream cache                                                 |
+| `TURSO_DATABASE_URL` | `server/data/accounts.db` (a local file)  | Accounts, sessions and saved spots (libSQL/Turso)                                  |
+| `TURSO_AUTH_TOKEN`   |                                           | Turso token (production only)                                                      |
+| `PROXY_SECRET`       |                                           | Required in production: only requests carrying it are served (see Deploying)       |
+| `NODE_ENV`           |                                           | `production` marks the session cookie `Secure` (HTTPS) and requires `PROXY_SECRET` |
+| `OVERPASS_URL`       | `https://overpass-api.de/api/interpreter` | Point at an Overpass mirror if the main instance is busy                           |
 
 ## Tests and checks
 
@@ -29,6 +86,7 @@ npm test                                  # unit and integration tests, all pack
 npx vitest run --project server           # one package
 npm run e2e                               # Playwright: smoke tests on the dev server, offline tests on a production build (first run: npx playwright install chromium)
 npm run lint && npm run typecheck && npm run format:check
+npm run screenshots                       # re-make the README images (production build, sample data)
 ```
 
 CI runs all of these on every push to `master` and on pull requests (GitHub Actions).
@@ -38,7 +96,10 @@ CI runs all of these on every push to `master` and on pull requests (GitHub Acti
 - `client/`: Vite + React + TypeScript, TanStack Query, Leaflet via react-leaflet
 - `server/`: Fastify + TypeScript, SQLite via better-sqlite3
 - `shared/`: API types, small pure helpers used by both, and the scoring function
-- `e2e/`: Playwright smoke test
+- `e2e/`: Playwright tests (smoke, keyboard-only, offline) and the screenshot script
+- `functions/` and `deploy/`: the Cloudflare Pages Function that forwards `/api` to the server
+- `render.yaml`: the Render blueprint for the API
+- `docs/screenshots/`: README images
 
 ## How spot data flows
 
@@ -94,6 +155,49 @@ For the selected spot, `scoreTimeline` (`shared/src/timeline.ts`) runs the same 
 - **Auth endpoints:** `POST /api/auth/register`, `/login` and `/logout`, plus `GET /api/auth/me`.
 - **Passwords** are hashed with argon2id. The session is an httpOnly cookie holding a random token, and the database stores only the token's SHA-256.
 
+## Lighthouse
+
+Measured with Lighthouse 12 against the production build (`vite preview` plus the local API):
+
+| Preset  | Performance | Accessibility | Best practices |
+| ------- | ----------- | ------------- | -------------- |
+| Mobile  | 89          | 100           | 93             |
+| Desktop | 99          | 100           | 96             |
+
+- **Mobile performance is 1 point under the SPEC's 90 target locally.** `vite preview` has no CDN or Brotli; the live site's numbers will replace these after deploy.
+- **The remaining mobile cost is the framework.** React DOM, Leaflet and TanStack Query make up most of the 140 KB (gzipped) bundle, and the first map tiles (the largest paint) can only load once it has run. The app's own views are under 10% of it, so lazy-loading them wasn't worth the focus-handling complexity. A `preconnect` to the tile server starts that connection early.
+- **One best-practices audit is accepted.** "Serves images with appropriate resolution" flags the map tiles on high-density screens. OSM has no high-resolution tiles, and Leaflet's `detectRetina` would load four times as many, which is against the spirit of OSM's tile usage policy.
+
+## Deploying
+
+Everything is on free plans. As far as I know none of them needs a card, but check when signing up. You need three accounts: [Turso](https://turso.tech), [Render](https://render.com) and [Cloudflare](https://dash.cloudflare.com).
+
+1. **Generate the proxy secret.** Run `openssl rand -base64 32` (the API needs at least 32 characters), and keep it for steps 3 and 4.
+2. **Turso (accounts database):**
+   - Create a database (a region near your Render region).
+   - Copy its URL (`libsql://…`) and create an auth token.
+   - The tables are created on the API's first start.
+3. **Render (API):**
+   - Choose New → Blueprint, then pick this repo. It reads `render.yaml`.
+   - When asked, enter `PROXY_SECRET`, `TURSO_DATABASE_URL` and `TURSO_AUTH_TOKEN`.
+   - Check `https://<service>.onrender.com/api/health` returns `{"status":"ok"}`.
+   - Other paths should return 403 (only the proxy may call them).
+4. **Cloudflare Pages (site):** choose Workers & Pages → Create → Pages → Connect to Git, then pick this repo.
+   - **Build settings:** framework preset None, build command `npm run build`, output directory `client/dist`, root directory empty.
+   - **Environment variables:**
+     - `NODE_VERSION` = `24`
+     - `API_ORIGIN` = `https://<service>.onrender.com`
+     - `PROXY_SECRET`, as a secret
+   - `functions/api/[[path]].ts` is deployed automatically and forwards `/api/*` to Render.
+   - Set the two variables for **Production** only. Preview deployments (other branches) then answer `/api` with "not configured" rather than reaching the live API.
+5. **Pushes to `master` redeploy both.** Render waits for CI to pass first (`autoDeployTrigger: checksPass`).
+
+**Free-plan behaviour:**
+
+- **Cold starts:** Render's free service sleeps after 15 minutes without traffic and takes up to a minute to wake. The page itself loads straight away from Cloudflare (or the service worker), and after 8 seconds the status line says the server is waking up.
+- **The cache disk is wiped:** Render's free disk is wiped on every restart, which only empties the upstream cache.
+- **The daily cap:** Cloudflare counts each `/api` request against Workers' free 100,000 requests a day. Past that, the Function is skipped (fail open), `/api` stops working, and `/api` gets the site's `index.html` instead. The app reports that as "The server is unavailable right now" rather than a parse error, until the limit resets at midnight UTC.
+
 ## Decisions and trade-offs
 
 - **npm workspaces monorepo.** Using one repo and one lockfile means shared types can't drift between client and server. I picked npm over pnpm because it ships with Node, so there's nothing extra to install.
@@ -129,7 +233,7 @@ For the selected spot, `scoreTimeline` (`shared/src/timeline.ts`) runs the same 
   - **Per client IP:** at most 30 sign-in and sign-up attempts in 15 minutes.
   - **Implausible input:** a username or password that no account could have is refused before it's hashed or remembered.
   - **Storage:** the counters live in memory, with a cap on how many they keep. Each account can save up to 1,000 spots.
-  - Behind a host's proxy, `request.ip` needs Fastify's `trustProxy` set (milestone 7).
+  - **Behind the proxy:** the client IP comes from the `X-Client-IP` header the Cloudflare Function sets from `CF-Connecting-IP`. It's only trusted because the API refuses any request without the proxy secret, so nobody can send it directly.
 - **CSRF: SameSite cookies plus Fetch Metadata.** `SameSite=Lax` stops browsers sending the cookie on other sites' POSTs. Behind that, any write whose `Sec-Fetch-Site` header isn't `same-origin` is refused. I first compared `Origin` with `Host`, but the Vite proxy rewrites `Host`, and production proxies may too. `Sec-Fetch-Site` is set by the browser and doesn't depend on proxies. One consequence for deployment: the API must be served from the same site as the app (e.g. a `/api` proxy or rewrite on the static host), not from a separate domain.
 - **Saved spots keep a copy of their tags and type.** The SPEC's `saved_spots` table has no tags, but scoring needs surface, indoor and covered. With a copy, a saved spot on the other side of the country (or one not in OSM at all) scores correctly without loading that area's OSM data.
 - **Local first.** Saved spots work in IndexedDB before any account exists. The IndexedDB code is a small promise wrapper around the raw API rather than a library, and it runs the same validation as the server, so anything saved locally can be imported later. Saving an OSM spot twice returns the existing entry, on the device and on the server, which makes the sign-in import safe to retry.
@@ -145,4 +249,22 @@ For the selected spot, `scoreTimeline` (`shared/src/timeline.ts`) runs the same 
 - **The last map view is stored on the device.** After "Use my location" that's roughly where you are. It isn't sent anywhere, and isn't cleared on sign-out.
 - **Tiles are requested with CORS.** Without `crossOrigin`, tile responses are "opaque", and Chrome counts every cached opaque response as about 7 MB of quota. With it, the 500 cached tiles take their real size. Only tiles you've viewed are cached, which OSM's tile policy allows; nothing is downloaded in advance.
 - **Telling queries the truth about being offline.** TanStack Query assumes it starts online and pauses queries offline instead of failing them. So the app seeds its online state from `navigator.onLine`, treats paused weather as "not saved" rather than "loading", and lets device saved-spot changes run offline (IndexedDB needs no network).
+- **Tiles from the very first visit aren't cached.** They load before the service worker is running; it caches every tile from the next load or map move onwards.
 - **Updates are offered, not forced.** The new service worker waits until you press Reload. It only takes control straight away on the very first install (`clientsClaim`), so tiles from the first visit are cached.
+- **Cloudflare Pages in front, Render behind, one origin.** The site is static, so Cloudflare serves it from the edge, always awake. A small Pages Function forwards `/api` to the API on Render.
+  - **Why one origin:** the session cookie is first-party, `SameSite=Lax` works, and the `Sec-Fetch-Site` check sees `same-origin`.
+  - **Why not two sites:** the API on its own domain would need CORS, and a third-party cookie, which browsers increasingly block.
+  - **Tested like the rest:** the forwarding logic (`deploy/proxy.ts`) only uses `Request` and `fetch`, so it runs in Vitest.
+- **A shared secret between the proxy and the API.**
+  - **Without it:** anyone could call the Render URL directly, skipping our edge and faking their IP for the sign-in throttle.
+  - **With it:** every request but the health check must carry it, compared in constant time. The API refuses to start in production without it.
+- **Turso only for accounts.** Render's free disk is wiped on every restart and sleep, which would delete every account. Turso is hosted SQLite (libSQL), so the same SQL and schema work. The upstream cache stays in a local SQLite file, where losing it only means fetching again.
+  - **What changed:** the account code became async.
+  - **Where the cap is enforced:** the saved-spot cap is checked inside the `INSERT` itself, so two saves at once can't both slip under it, with no transaction needed.
+  - **Locally and in tests:** the same client uses a file, or memory in tests.
+- **Signed out is not an error.** `GET /api/auth/me` answers `{ "user": null }` rather than 401. The app asks on every load, and a 401 would put an error in every visitor's console (and cost a Lighthouse point).
+- **Security headers** (`client/public/_headers`):
+  - **CSP:** our own scripts only. Inline styles are allowed because Leaflet positions tiles with them, and images come from OSM tiles.
+  - **Clickjacking:** framing is blocked.
+  - **Caching:** hashed assets are cached forever, and `sw.js` never, so updates are found.
+- **Slow first load explained.** A sleeping free server looks broken, so if loading takes more than 8 s the status line says the server is waking up.

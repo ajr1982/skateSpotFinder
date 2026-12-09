@@ -13,6 +13,10 @@ export default defineConfig({
         test: { name: 'server', include: ['server/src/**/*.test.ts'], environment: 'node' },
       },
       {
+        // The Cloudflare Pages Function that forwards /api to the server.
+        test: { name: 'deploy', include: ['deploy/**/*.test.ts'], environment: 'node' },
+      },
+      {
         plugins: [react()],
         resolve: {
           alias: {

@@ -1,0 +1,18 @@
+# Cloudflare Pages response headers (https://developers.cloudflare.com/pages/configuration/headers/).
+/*
+  X-Content-Type-Options: nosniff
+  Referrer-Policy: strict-origin-when-cross-origin
+  Permissions-Policy: geolocation=(self), camera=(), microphone=()
+  X-Frame-Options: DENY
+  # Only our own scripts. Leaflet positions tiles and markers with inline styles, hence
+  # 'unsafe-inline' for styles only. Tiles come from OSM (img for the page, connect for the
+  # service worker, which fetches them to cache).
+  Content-Security-Policy: default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https://tile.openstreetmap.org; connect-src 'self' https://tile.openstreetmap.org; manifest-src 'self'; worker-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'
+
+# The service worker must be checked for updates on every load, or new versions stay hidden.
+/sw.js
+  Cache-Control: no-cache
+
+# Vite's hashed files never change, so they can be cached for good.
+/assets/*
+  Cache-Control: public, max-age=31536000, immutable

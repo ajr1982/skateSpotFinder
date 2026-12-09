@@ -60,6 +60,8 @@ export function PlaceSearch({ onSelect }: PlaceSearchProps) {
 
   function handleKeyDown(event: KeyboardEvent) {
     if (event.key === 'Escape' && submitted) {
+      // Otherwise the search input's own Escape also clears what was typed.
+      event.preventDefault();
       close();
       input.current?.focus();
     }
@@ -103,7 +105,13 @@ export function PlaceSearch({ onSelect }: PlaceSearchProps) {
         <ul className="place-search__results" aria-label="Search results">
           {results.map((place) => (
             <li key={place.id}>
-              <button type="button" onClick={() => handleSelect(place)}>
+              <button
+                type="button"
+                // Safari doesn't focus buttons on click, so the input's blur would close the
+                // list before the click lands. Keeping focus in the input avoids that.
+                onMouseDown={(event) => event.preventDefault()}
+                onClick={() => handleSelect(place)}
+              >
                 {describePlace(place)}
               </button>
             </li>

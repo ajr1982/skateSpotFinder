@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { QueryClient } from '@tanstack/react-query';
 import type { Spot, SpotsResponse } from '@skate/shared';
-import { savedSpotsData, spotsInView, spotsStatus } from './spots';
+import { savedSpotsData, spotsInView, spotsStatus, WAKING_UP } from './spots';
 
 const spot = (id: string, name: string, lat: number, lon: number): Spot => ({
   id,
@@ -60,6 +60,13 @@ describe('spotsStatus', () => {
       goCount: 0,
     });
     expect(status).toMatch(/^Can’t reach the server\. 1 spot in view.*Last updated /);
+  });
+
+  it('explains a slow load: the free server may be waking up', () => {
+    expect(spotsStatus({ ...base, slow: true })).toBe(`Loading spots… ${WAKING_UP}`);
+    expect(
+      spotsStatus({ ...base, data: fresh, visibleCount: 2, weatherPending: true, slow: true }),
+    ).toBe(`2 spots in view, checking weather… ${WAKING_UP}`);
   });
 
   it('asks the user to zoom in when the view is too large', () => {

@@ -80,7 +80,12 @@ export interface SpotsStatusInput {
   offline?: boolean;
   /** Online, but requests fail (weak signal). Changes the wording of `offline`. */
   unreachable?: boolean;
+  /** Still loading after several seconds: probably the free API host waking up. */
+  slow?: boolean;
 }
+
+// Not certain it's asleep (Overpass can be slow too), so it's worded as a possibility.
+export const WAKING_UP = 'Still loading. If the server was asleep, this can take up to a minute.';
 
 /** The single sentence announced in the status region. */
 export function spotsStatus({
@@ -96,6 +101,7 @@ export function spotsStatus({
   weatherStale = false,
   offline = false,
   unreachable = false,
+  slow = false,
 }: SpotsStatusInput): string {
   if (tooLarge) return 'Zoom in to see spots.';
   if (offline && !unreachable && !data) {
@@ -103,7 +109,7 @@ export function spotsStatus({
   }
   // With weak signal and stored data, say what's shown rather than just the error.
   if (isError && !(unreachable && data)) return errorMessage ?? 'Could not load spots.';
-  if (!data) return 'Loading spots…';
+  if (!data) return slow ? `Loading spots… ${WAKING_UP}` : 'Loading spots…';
 
   if (visibleCount === 0) {
     return withNotes(
@@ -119,7 +125,9 @@ export function spotsStatus({
   // A partial count would be wrong ("none good" while some spots are still loading) and would
   // be re-announced as each weather cell arrives, so wait for all of it.
   const good = weatherPending
-    ? ', checking weather…'
+    ? slow
+      ? `, checking weather… ${WAKING_UP}`
+      : ', checking weather…'
     : scoredCount === 0
       ? ''
       : goCount === 0

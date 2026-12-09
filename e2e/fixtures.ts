@@ -72,7 +72,7 @@ async function mockAccount(page: Page) {
   await page.route('**/api/auth/me', (route) =>
     signedIn
       ? route.fulfill({ json: { user: { username: 'alex' } } })
-      : route.fulfill({ status: 401, json: { error: 'Not signed in.' } }),
+      : route.fulfill({ json: { user: null } }),
   );
   await page.route('**/api/auth/login', (route) => {
     signedIn = true;

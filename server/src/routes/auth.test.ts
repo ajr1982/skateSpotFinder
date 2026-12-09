@@ -43,13 +43,11 @@ describe('auth routes', () => {
     const cookie = await signUp(t.app);
     const token = cookie.split('=')[1] ?? '';
 
-    const user = t.db.prepare('SELECT password_hash FROM users').get() as { password_hash: string };
-    expect(user.password_hash).toMatch(/^\$argon2id\$/);
-    const session = t.db.prepare('SELECT token_hash FROM sessions').get() as {
-      token_hash: string;
-    };
-    expect(session.token_hash).toMatch(/^[0-9a-f]{64}$/);
-    expect(session.token_hash).not.toContain(token);
+    const user = (await t.accounts.execute('SELECT password_hash FROM users')).rows[0];
+    expect(user?.password_hash).toMatch(/^\$argon2id\$/);
+    const session = (await t.accounts.execute('SELECT token_hash FROM sessions')).rows[0];
+    expect(session?.token_hash).toMatch(/^[0-9a-f]{64}$/);
+    expect(session?.token_hash).not.toContain(token);
   });
 
   it('refuses a username that is taken, whatever its case', async () => {
@@ -151,7 +149,7 @@ describe('auth routes', () => {
     );
 
     expect(again.statusCode).toBe(200);
-    expect((await me(first)).statusCode).toBe(401);
+    expect((await me(first)).json()).toEqual({ user: null });
     expect((await me(sessionCookie(again.headers['set-cookie']))).statusCode).toBe(200);
   });
 
@@ -162,7 +160,7 @@ describe('auth routes', () => {
 
     expect(response.statusCode).toBe(204);
     expect(String(response.headers['set-cookie'])).toMatch(/^session=;.*Expires=Thu, 01 Jan 1970/);
-    expect((await me(cookie)).statusCode).toBe(401);
+    expect((await me(cookie)).json()).toEqual({ user: null });
   });
 
   it('expires sessions after 30 days', async () => {
@@ -171,12 +169,12 @@ describe('auth routes', () => {
     t.advance(SESSION_TTL_MS - 1000);
     expect((await me(cookie)).statusCode).toBe(200);
     t.advance(1000);
-    expect((await me(cookie)).statusCode).toBe(401);
+    expect((await me(cookie)).json()).toEqual({ user: null });
   });
 
   it('says when nobody is signed in, or the cookie is unknown', async () => {
-    expect((await me()).statusCode).toBe(401);
-    expect((await me('session=made-up')).statusCode).toBe(401);
+    expect((await me()).json()).toEqual({ user: null });
+    expect((await me('session=made-up')).json()).toEqual({ user: null });
   });
 
   it.each(['cross-site', 'same-site', 'none'])(
@@ -209,6 +207,6 @@ describe('auth routes', () => {
       headers: { 'sec-fetch-site': 'cross-site' },
     });
 
-    expect(response.statusCode).toBe(401);
+    expect(response.statusCode).toBe(200);
   });
 });

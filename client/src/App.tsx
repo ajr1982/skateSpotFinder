@@ -19,6 +19,7 @@ import { moveMap } from './motion';
 import { PlaceSearch } from './PlaceSearch';
 import { useAccount, useSavedSpots } from './saved/useSaved';
 import { UpdatePrompt } from './UpdatePrompt';
+import { useTakingLong } from './useTakingLong';
 import { SavedView, savedStatus } from './SavedView';
 import { scoreSpots, useWeatherByCell } from './scoring';
 import { SpotDetails } from './SpotDetails';
@@ -41,6 +42,9 @@ interface FocusRequest {
 }
 /** Views that replace the list in the panel until closed. Spot details sit above both. */
 type Overlay = 'account' | 'add' | null;
+
+// Longer than a normal load, short enough that a sleeping server gets explained quickly.
+const SLOW_LOAD_MS = 8000;
 
 export function App() {
   const [map, setMap] = useState<LeafletMap | null>(null);
@@ -110,6 +114,10 @@ export function App() {
     ? saved.spots.find((entry) => savedToSpot(entry).id === selected.id)
     : undefined;
 
+  const loading =
+    (!spotsQuery.data && spotsQuery.fetchStatus === 'fetching') ||
+    cells.some((cell) => cell.isPending);
+  const loadingSlowly = useTakingLong(loading, SLOW_LOAD_MS);
   const status = spotsStatus({
     tooLarge: spotsQuery.tooLarge,
     isError: spotsQuery.isError,
@@ -123,6 +131,7 @@ export function App() {
     weatherStale: cells.some((cell) => cell.data?.stale),
     offline: spotsQuery.offline || spotsQuery.unreachable,
     unreachable: spotsQuery.unreachable,
+    slow: loadingSlowly,
   });
 
   const handleMapReady = useCallback((instance: LeafletMap) => setMap(instance), []);

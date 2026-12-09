@@ -15,7 +15,7 @@ export default defineConfig({
   projects: [
     {
       name: 'chromium',
-      testIgnore: /offline\.spec\.ts/,
+      testIgnore: /(offline|screenshots)\.spec\.ts/,
       use: { ...devices['Desktop Chrome'], baseURL: `http://localhost:${DEV_PORT}` },
     },
     {
@@ -23,6 +23,16 @@ export default defineConfig({
       testMatch: /offline\.spec\.ts/,
       use: { ...devices['Desktop Chrome'], baseURL: `http://localhost:${PREVIEW_PORT}` },
     },
+    // README images, only with `npm run screenshots` (it sets SCREENSHOTS).
+    ...(process.env.SCREENSHOTS
+      ? [
+          {
+            name: 'screenshots',
+            testMatch: /screenshots\.spec\.ts/,
+            use: { ...devices['Desktop Chrome'], baseURL: `http://localhost:${PREVIEW_PORT}` },
+          },
+        ]
+      : []),
   ],
   // Only the client runs: /api is mocked in the tests, so they never hit real upstream APIs.
   // Both servers start whichever project runs (Playwright has no per-project webServer), so

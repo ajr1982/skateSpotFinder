@@ -1,5 +1,5 @@
 import { createHash, randomBytes } from 'node:crypto';
-import type { Db } from '../db.js';
+import { rowsOf, type AccountsDb } from '../accountsDb.js';
 
 export const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 
@@ -13,43 +13,51 @@ export interface SessionUser {
  * Unlike a JWT, a session can be revoked (sign out deletes the row), and there's no signing
  * key to manage. A plain hash is enough here: the token is 256 random bits, not a password.
  */
-export function createSessionStore(db: Db, now: () => Date) {
-  const insert = db.prepare(
-    'INSERT INTO sessions (token_hash, user_id, created_at, expires_at) VALUES (?, ?, ?, ?)',
-  );
-  const select = db.prepare<[string], { id: number; username: string; expires_at: number }>(`
-    SELECT users.id, users.username, sessions.expires_at
-    FROM sessions JOIN users ON users.id = sessions.user_id
-    WHERE sessions.token_hash = ?
-  `);
-  const remove = db.prepare('DELETE FROM sessions WHERE token_hash = ?');
-  const removeExpired = db.prepare('DELETE FROM sessions WHERE expires_at <= ?');
+export function createSessionStore(db: AccountsDb, now: () => Date) {
+  const remove = (token: string) =>
+    db.execute({ sql: 'DELETE FROM sessions WHERE token_hash = ?', args: [hashToken(token)] });
 
   return {
     /** Starts a session and returns the token for the cookie. */
-    create(userId: number): string {
+    async create(userId: number): Promise<string> {
       const token = randomBytes(32).toString('base64url');
       const start = now().getTime();
-      // Expired sessions are cleared here rather than by a timer: cheap, and nothing to schedule.
-      removeExpired.run(start);
-      insert.run(hashToken(token), userId, start, start + SESSION_TTL_MS);
+      // Expired sessions are cleared here rather than by a timer: cheap, and nothing to
+      // schedule. One batch, so it's one round trip to the hosted database.
+      await db.batch(
+        [
+          { sql: 'DELETE FROM sessions WHERE expires_at <= ?', args: [start] },
+          {
+            sql: 'INSERT INTO sessions (token_hash, user_id, created_at, expires_at) VALUES (?, ?, ?, ?)',
+            args: [hashToken(token), userId, start, start + SESSION_TTL_MS],
+          },
+        ],
+        'write',
+      );
       return token;
     },
 
     /** The signed-in user, or null for a missing, unknown or expired token. */
-    find(token: string | undefined): SessionUser | null {
+    async find(token: string | undefined): Promise<SessionUser | null> {
       if (!token) return null;
-      const row = select.get(hashToken(token));
+      const [row] = rowsOf<{ id: number; username: string; expires_at: number }>(
+        await db.execute({
+          sql: `SELECT users.id, users.username, sessions.expires_at
+                FROM sessions JOIN users ON users.id = sessions.user_id
+                WHERE sessions.token_hash = ?`,
+          args: [hashToken(token)],
+        }),
+      );
       if (!row) return null;
       if (row.expires_at <= now().getTime()) {
-        remove.run(hashToken(token));
+        await remove(token);
         return null;
       }
       return { id: row.id, username: row.username };
     },
 
-    destroy(token: string | undefined): void {
-      if (token) remove.run(hashToken(token));
+    async destroy(token: string | undefined): Promise<void> {
+      if (token) await remove(token);
     },
   };
 }
