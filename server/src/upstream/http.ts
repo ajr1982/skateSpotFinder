@@ -19,5 +19,14 @@ export async function fetchJson(
     signal: AbortSignal.timeout(timeoutMs),
   });
   if (!response.ok) throw new UpstreamError(`${url} responded ${response.status}`);
-  return response.json();
+  // Overpass instances sometimes send an HTML error page with status 200; say so plainly in the
+  // logs instead of "Unexpected token '<'".
+  try {
+    return await response.json();
+  } catch (error) {
+    // Only a parse error means "not JSON"; a timeout while reading the body stays a timeout.
+    if (error instanceof SyntaxError)
+      throw new UpstreamError(`${url} sent a response that isn't JSON`);
+    throw error;
+  }
 }

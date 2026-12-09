@@ -77,7 +77,7 @@ Optional server environment variables:
 | `TURSO_AUTH_TOKEN`   |                                           | Turso token (production only)                                                      |
 | `PROXY_SECRET`       |                                           | Required in production: only requests carrying it are served (see Deploying)       |
 | `NODE_ENV`           |                                           | `production` marks the session cookie `Secure` (HTTPS) and requires `PROXY_SECRET` |
-| `OVERPASS_URL`       | `https://overpass-api.de/api/interpreter` | Point at an Overpass mirror if the main instance is busy                           |
+| `OVERPASS_URL`       | `https://overpass-api.de/api/interpreter` | Overpass instance, or a comma-separated list tried in order (see Deploying)        |
 
 ## Tests and checks
 
@@ -182,6 +182,7 @@ Everything is on free plans. As far as I know none of them needs a card, but che
    - When asked, enter `PROXY_SECRET`, `TURSO_DATABASE_URL` and `TURSO_AUTH_TOKEN`.
    - Check `https://<service>.onrender.com/api/health` returns `{"status":"ok"}`.
    - Other paths should return 403 (only the proxy may call them).
+   - `render.yaml` also sets `OVERPASS_URL` to a list of public Overpass instances, because the main one (`overpass-api.de`) refuses connections from Render's shared addresses.
 4. **Cloudflare Pages (site):** choose Workers & Pages → Create → Pages → Connect to Git, then pick this repo.
    - **Build settings:** framework preset None, build command `npm run build`, output directory `client/dist`, root directory empty.
    - **Environment variables:**
@@ -208,6 +209,7 @@ Everything is on free plans. As far as I know none of them needs a card, but che
 - **Concurrent requests for the same area share one upstream call.** A burst of map moves can't send duplicate queries to Overpass.
 - **Being a polite Overpass client.** At most two Overpass queries run at once (a small promise queue), because Overpass allows about two per IP address. After a failure, that area isn't retried for 60 s: requests get the stale copy (or the error) straight away instead of each waiting out a 45 s timeout. A busy Overpass can also answer HTTP 200 with an empty list and a "runtime error" remark. That counts as a failure, because caching it would show "no spots" for a day.
 - **Area cap.** Views wider than 0.5° are rejected (400) and the client shows "Zoom in" instead of asking. The limit lives in `shared`, so client and server agree.
+- **A list of Overpass instances, tried in order.** Public Overpass instances are volunteer-run, and on deploy day every one tried was down, overloaded or refusing Render: the main instance refused the connection, two others sent an HTML error page with status 200, and another timed out. So `OVERPASS_URL` takes a list, and anything other than valid JSON without an error remark moves on to the next instance. The cost is a slower worst case: if every instance times out, a request can wait 45 s per instance before the cached or error answer.
 - **Overpass timeouts.** The query gets 25 s on Overpass's side, and our HTTP request waits 45 s. When Overpass is busy the queue adds time, and a slow answer that still arrives gets cached instead of thrown away.
 - **Classifying spots.** Most skateparks in OSM are tagged `leisure=pitch` + `sport=skateboard`, not `leisure=skatepark`. So any `leisure` facility counts as a park, and anything else tagged `sport=skateboard` is a street spot. Skate shops also match `sport=skateboard` and are dropped. The cache key is versioned, so changing these rules doesn't serve old-format data.
 - **Dependency injection instead of HTTP mocking.** `buildApp({ db, fetch, now })` takes its side effects as arguments. Tests pass an in-memory SQLite database, a fake `fetch` and a controllable clock, so no mocking library is needed.

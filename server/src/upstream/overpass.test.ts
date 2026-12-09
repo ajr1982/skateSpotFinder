@@ -1,5 +1,13 @@
-import { describe, expect, it } from 'vitest';
-import { buildOverpassQuery, normalizeOverpass } from './overpass.js';
+import type { BBox } from '@skate/shared';
+import { describe, expect, it, vi } from 'vitest';
+import { jsonResponse } from '../test-helpers.js';
+import { UpstreamError, type Fetch } from './http.js';
+import {
+  buildOverpassQuery,
+  fetchSpots,
+  normalizeOverpass,
+  parseOverpassUrls,
+} from './overpass.js';
 
 describe('buildOverpassQuery', () => {
   it('uses Overpass (south,west,north,east) bbox order for both tag queries', () => {
@@ -150,5 +158,86 @@ describe('normalizeOverpass', () => {
     'runtime error: Query run out of memory using about 2048 MB of RAM.',
   ])('throws when the remark reports a runtime error: %s', (remark) => {
     expect(() => normalizeOverpass({ elements: [], remark })).toThrow('Overpass error');
+  });
+});
+
+describe('parseOverpassUrls', () => {
+  it('uses the main instance when unset or blank', () => {
+    expect(parseOverpassUrls(undefined)).toEqual(['https://overpass-api.de/api/interpreter']);
+    expect(parseOverpassUrls(' , ')).toEqual(['https://overpass-api.de/api/interpreter']);
+  });
+
+  it('splits a comma-separated list and trims spaces', () => {
+    expect(parseOverpassUrls('https://a.example/api, https://b.example/api,')).toEqual([
+      'https://a.example/api',
+      'https://b.example/api',
+    ]);
+  });
+});
+
+describe('fetchSpots', () => {
+  const BBOX: BBox = [-0.2, 51.4, -0.1, 51.6];
+  const URLS = ['https://a.example/api', 'https://b.example/api', 'https://c.example/api'];
+  const good = {
+    elements: [{ type: 'node', id: 1, lat: 51.5, lon: -0.1, tags: { leisure: 'skatepark' } }],
+  };
+  const htmlErrorPage = () =>
+    new Response('<?xml version="1.0"?><html>runtime error</html>', {
+      headers: { 'Content-Type': 'text/html' },
+    });
+
+  it('only asks the first instance when it answers', async () => {
+    const fetchFn = vi.fn<Fetch>().mockResolvedValue(jsonResponse(good));
+
+    await expect(fetchSpots(fetchFn, BBOX, URLS)).resolves.toHaveLength(1);
+    expect(fetchFn).toHaveBeenCalledTimes(1);
+    expect(fetchFn.mock.calls[0]?.[0]).toBe(URLS[0]);
+  });
+
+  it('moves on past refused connections, error statuses, HTML pages and error remarks', async () => {
+    const fetchFn = vi
+      .fn<Fetch>()
+      .mockRejectedValueOnce(new TypeError('fetch failed'))
+      .mockResolvedValueOnce(jsonResponse({}, 504))
+      .mockResolvedValueOnce(htmlErrorPage())
+      .mockResolvedValueOnce(jsonResponse({ elements: [], remark: 'runtime error: timed out' }))
+      .mockResolvedValueOnce(jsonResponse(good));
+    const urls = [
+      'https://1.example',
+      'https://2.example',
+      'https://3.example',
+      'https://4.example',
+      'https://5.example',
+    ];
+
+    await expect(fetchSpots(fetchFn, BBOX, urls)).resolves.toHaveLength(1);
+    expect(fetchFn.mock.calls.map(([url]) => url)).toEqual(urls);
+  });
+
+  it('sends the same query to each instance', async () => {
+    const fetchFn = vi
+      .fn<Fetch>()
+      .mockResolvedValueOnce(jsonResponse({}, 502))
+      .mockResolvedValueOnce(jsonResponse(good));
+
+    await fetchSpots(fetchFn, BBOX, URLS);
+
+    const [first, second] = fetchFn.mock.calls.map(([, init]) => init?.body);
+    expect(second).toBe(first);
+  });
+
+  it('names every failed instance when all of them fail', async () => {
+    const fetchFn = vi
+      .fn<Fetch>()
+      .mockResolvedValueOnce(jsonResponse({}, 504))
+      .mockResolvedValueOnce(htmlErrorPage())
+      .mockRejectedValueOnce(new TypeError('fetch failed'));
+
+    const failure = fetchSpots(fetchFn, BBOX, URLS);
+
+    await expect(failure).rejects.toThrow(UpstreamError);
+    await expect(failure).rejects.toThrow(
+      "https://a.example/api: https://a.example/api responded 504; https://b.example/api: https://b.example/api sent a response that isn't JSON; https://c.example/api: fetch failed",
+    );
   });
 });

@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { createTestApp, jsonResponse, type TestApp } from '../test-helpers.js';
-import { OVERPASS_URL } from '../upstream/overpass.js';
+import { OVERPASS_URLS } from '../upstream/overpass.js';
 import { USER_AGENT } from '../upstream/http.js';
 
 const BBOX = '-0.15,51.48,-0.11,51.52';
@@ -49,7 +49,7 @@ describe('GET /api/spots', () => {
     await getSpots();
 
     const [url, init] = t.fetch.mock.calls[0] ?? [];
-    expect(url).toBe(OVERPASS_URL);
+    expect(url).toBe(OVERPASS_URLS[0]);
     expect(init?.headers).toMatchObject({ 'User-Agent': USER_AGENT });
     expect(decodeURIComponent(String(init?.body))).toContain('(51.4,-0.2,51.6,-0.1)');
   });

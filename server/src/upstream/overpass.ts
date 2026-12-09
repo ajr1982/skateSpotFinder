@@ -1,9 +1,21 @@
 import type { BBox, Spot, SpotKind, SpotTags } from '@skate/shared';
 import { fetchJson, UpstreamError, type Fetch } from './http.js';
 
-// Overridable because public Overpass instances are sometimes at capacity; mirrors are listed
-// at https://wiki.openstreetmap.org/wiki/Overpass_API#Public_Overpass_API_instances
-export const OVERPASS_URL = process.env.OVERPASS_URL ?? 'https://overpass-api.de/api/interpreter';
+const DEFAULT_OVERPASS_URL = 'https://overpass-api.de/api/interpreter';
+
+// Public Overpass instances go down, fill up, or refuse whole cloud IP ranges (the main one
+// refuses Render's shared addresses), so OVERPASS_URL takes a comma-separated list and each
+// request tries them in order. Instances are listed at
+// https://wiki.openstreetmap.org/wiki/Overpass_API#Public_Overpass_API_instances
+export function parseOverpassUrls(value: string | undefined): string[] {
+  const urls = (value ?? '')
+    .split(',')
+    .map((url) => url.trim())
+    .filter((url) => url !== '');
+  return urls.length > 0 ? urls : [DEFAULT_OVERPASS_URL];
+}
+
+export const OVERPASS_URLS = parseOverpassUrls(process.env.OVERPASS_URL);
 
 // The query may run for up to 25 s on the server, plus time queued when Overpass is busy.
 // Waiting longer than that means a slow answer still lands in the cache instead of being thrown away.
@@ -29,14 +41,30 @@ export function buildOverpassQuery([minLon, minLat, maxLon, maxLat]: BBox): stri
   return `[out:json][timeout:${QUERY_TIMEOUT_S}];(nwr["leisure"="skatepark"](${box});nwr["sport"~"(^|;)skateboard(;|$)"](${box}););out center tags;`;
 }
 
-export async function fetchSpots(fetchFn: Fetch, bbox: BBox): Promise<Spot[]> {
-  const json = await fetchJson(fetchFn, OVERPASS_URL, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-    body: new URLSearchParams({ data: buildOverpassQuery(bbox) }).toString(),
-    timeoutMs: HTTP_TIMEOUT_MS,
-  });
-  return normalizeOverpass(json);
+// Any failure moves on to the next instance: network errors, timeouts, error statuses, HTML error
+// pages sent with 200, and "runtime error" remarks. Only when every instance fails does the
+// caller see an error (and the cache can fall back to stale data).
+export async function fetchSpots(
+  fetchFn: Fetch,
+  bbox: BBox,
+  urls: readonly string[] = OVERPASS_URLS,
+): Promise<Spot[]> {
+  const body = new URLSearchParams({ data: buildOverpassQuery(bbox) }).toString();
+  const failures: string[] = [];
+  for (const url of urls) {
+    try {
+      const json = await fetchJson(fetchFn, url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body,
+        timeoutMs: HTTP_TIMEOUT_MS,
+      });
+      return normalizeOverpass(json);
+    } catch (error) {
+      failures.push(`${url}: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
+  throw new UpstreamError(`Every Overpass instance failed. ${failures.join('; ')}`);
 }
 
 export function normalizeOverpass(json: unknown): Spot[] {
