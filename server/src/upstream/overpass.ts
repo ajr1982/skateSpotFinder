@@ -41,16 +41,54 @@ export function buildOverpassQuery([minLon, minLat, maxLon, maxLat]: BBox): stri
   return `[out:json][timeout:${QUERY_TIMEOUT_S}];(nwr["leisure"="skatepark"](${box});nwr["sport"~"(^|;)skateboard(;|$)"](${box}););out center tags;`;
 }
 
-// Any failure moves on to the next instance: network errors, timeouts, error statuses, HTML error
-// pages sent with 200, and "runtime error" remarks. Only when every instance fails does the
-// caller see an error (and the cache can fall back to stale data).
+// Overloaded instances often recover within seconds (fast 504s from a busy gateway), so after
+// every instance has failed, wait once and go through the list a second time. Not after a
+// timeout, though: each one already cost 45 s, and a second round could double that.
+export const RETRY_DELAY_MS = 5_000;
+
+export interface FetchSpotsOptions {
+  urls?: readonly string[];
+  sleep?: (ms: number) => Promise<void>;
+  /** Wraps each round (the route's concurrency limiter), so the pause doesn't hold a slot. */
+  limit?: <T>(task: () => Promise<T>) => Promise<T>;
+}
+
+class AllInstancesFailed extends UpstreamError {
+  constructor(
+    message: string,
+    readonly anyTimedOut: boolean,
+  ) {
+    super(message);
+  }
+}
+
+const wait = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+
 export async function fetchSpots(
   fetchFn: Fetch,
   bbox: BBox,
-  urls: readonly string[] = OVERPASS_URLS,
+  { urls = OVERPASS_URLS, sleep = wait, limit = (task) => task() }: FetchSpotsOptions = {},
 ): Promise<Spot[]> {
   const body = new URLSearchParams({ data: buildOverpassQuery(bbox) }).toString();
+  try {
+    return await limit(() => tryEachInstance(fetchFn, urls, body));
+  } catch (error) {
+    if (!(error instanceof AllInstancesFailed) || error.anyTimedOut) throw error;
+    await sleep(RETRY_DELAY_MS);
+    return limit(() => tryEachInstance(fetchFn, urls, body));
+  }
+}
+
+// Any failure moves on to the next instance: network errors, timeouts, error statuses, HTML error
+// pages sent with 200, and "runtime error" remarks. Only when every instance fails does the
+// caller see an error (and the cache can fall back to stale data).
+async function tryEachInstance(
+  fetchFn: Fetch,
+  urls: readonly string[],
+  body: string,
+): Promise<Spot[]> {
   const failures: string[] = [];
+  let anyTimedOut = false;
   for (const url of urls) {
     try {
       const json = await fetchJson(fetchFn, url, {
@@ -61,10 +99,15 @@ export async function fetchSpots(
       });
       return normalizeOverpass(json);
     } catch (error) {
+      // AbortSignal.timeout rejects with a DOMException named TimeoutError.
+      if (error instanceof Error && error.name === 'TimeoutError') anyTimedOut = true;
       failures.push(`${url}: ${error instanceof Error ? error.message : String(error)}`);
     }
   }
-  throw new UpstreamError(`Every Overpass instance failed. ${failures.join('; ')}`);
+  throw new AllInstancesFailed(
+    `Every Overpass instance failed. ${failures.join('; ')}`,
+    anyTimedOut,
+  );
 }
 
 export function normalizeOverpass(json: unknown): Spot[] {

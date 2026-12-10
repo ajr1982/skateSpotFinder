@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { bboxKey, parseBBox, snapBBox } from './bbox.js';
+import { bboxKey, containsBBox, isInBBox, parseBBox, parseBBoxKey, snapBBox } from './bbox.js';
 
 describe('parseBBox', () => {
   it('parses four comma-separated numbers', () => {
@@ -42,5 +42,45 @@ describe('snapBBox', () => {
 
   it('clamps to world bounds', () => {
     expect(snapBBox([-179.95, -89.95, 179.95, 89.95])).toEqual([-180, -90, 180, 90]);
+  });
+});
+
+describe('parseBBoxKey', () => {
+  it('reverses bboxKey', () => {
+    expect(parseBBoxKey(bboxKey([-0.2, 51.4, 0, 51.6]))).toEqual([-0.2, 51.4, 0, 51.6]);
+  });
+
+  it.each(['', '1,2,3', '1,2,3,x'])('returns null for %j', (key) => {
+    expect(parseBBoxKey(key)).toBeNull();
+  });
+});
+
+describe('containsBBox', () => {
+  const outer: [number, number, number, number] = [-0.2, 51.4, 0, 51.6];
+
+  it('contains itself and smaller boxes inside it', () => {
+    expect(containsBBox(outer, outer)).toBe(true);
+    expect(containsBBox(outer, [-0.2, 51.4, -0.1, 51.6])).toBe(true);
+  });
+
+  it('tolerates float noise from rounding', () => {
+    expect(containsBBox(outer, [-0.2 + 1e-12, 51.4, 0.1 - 0.1, 51.6])).toBe(true);
+  });
+
+  it('does not contain a box that crosses any edge', () => {
+    expect(containsBBox(outer, [-0.3, 51.4, 0, 51.6])).toBe(false);
+    expect(containsBBox(outer, [-0.2, 51.3, 0, 51.6])).toBe(false);
+    expect(containsBBox(outer, [-0.2, 51.4, 0.1, 51.6])).toBe(false);
+    expect(containsBBox(outer, [-0.2, 51.4, 0, 51.7])).toBe(false);
+  });
+});
+
+describe('isInBBox', () => {
+  it('includes points on the edges and excludes points outside', () => {
+    const box: [number, number, number, number] = [-0.2, 51.4, 0, 51.6];
+    expect(isInBBox(box, 51.4, -0.2)).toBe(true);
+    expect(isInBBox(box, 51.5, -0.1)).toBe(true);
+    expect(isInBBox(box, 51.5, 0.01)).toBe(false);
+    expect(isInBBox(box, 51.61, -0.1)).toBe(false);
   });
 });

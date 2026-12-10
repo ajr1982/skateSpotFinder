@@ -3,7 +3,7 @@ import Fastify, { type FastifyInstance, type FastifyServerOptions } from 'fastif
 import type { HealthResponse } from '@skate/shared';
 import { migrateAccounts, type AccountsDb } from './accountsDb.js';
 import { createSessionStore } from './auth/sessions.js';
-import { createCache } from './cache.js';
+import { createCache, createCacheLookup } from './cache.js';
 import type { Db } from './db.js';
 import { clientIp, registerProxyGuard } from './proxy.js';
 import { registerAuthRoutes } from './routes/auth.js';
@@ -24,6 +24,8 @@ export interface AppDeps {
   accounts: AccountsDb;
   fetch: Fetch;
   now: () => Date;
+  /** Waits before retrying a failed upstream. Defaults to a real timer; tests pass an instant one. */
+  sleep?: (ms: number) => Promise<void>;
   /** Mark the session cookie Secure (HTTPS only). On in production; off for local http. */
   secureCookies?: boolean;
   /** When set, only requests carrying it (from the edge proxy) are served. See proxy.ts. */
@@ -36,6 +38,7 @@ const UNSAFE_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
 export function buildApp(deps: AppDeps, options: FastifyServerOptions = {}): FastifyInstance {
   const app = Fastify(options);
   const cached = createCache(deps.db, deps.now);
+  const findCached = createCacheLookup(deps.db, deps.now);
   const sessions = createSessionStore(deps.accounts, deps.now);
   const behindProxy = Boolean(deps.proxySecret);
 
@@ -55,7 +58,7 @@ export function buildApp(deps: AppDeps, options: FastifyServerOptions = {}): Fas
   });
 
   app.get('/api/health', async (): Promise<HealthResponse> => ({ status: 'ok' }));
-  registerSpotsRoute(app, cached, deps.fetch);
+  registerSpotsRoute(app, { cached, findCached, fetchFn: deps.fetch, sleep: deps.sleep });
   registerGeocodeRoute(app, cached, deps.fetch);
   registerWeatherRoute(app, cached, deps.fetch);
   registerAuthRoutes(app, {

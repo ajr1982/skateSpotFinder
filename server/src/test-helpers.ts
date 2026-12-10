@@ -24,7 +24,15 @@ export function createTestApp(
   const fetch = vi.fn<Fetch>();
   const db = openDb(':memory:');
   const accounts = openAccountsDb(':memory:');
-  const app = buildApp({ db, accounts, fetch, now: () => new Date(nowMs), ...options });
+  const app = buildApp({
+    db,
+    accounts,
+    fetch,
+    now: () => new Date(nowMs),
+    // Upstream retries happen straight away in tests.
+    sleep: () => Promise.resolve(),
+    ...options,
+  });
   return {
     app,
     fetch,

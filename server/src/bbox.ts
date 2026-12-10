@@ -42,6 +42,32 @@ export function bboxKey(bbox: BBox): string {
   return bbox.map((value) => value.toFixed(1)).join(',');
 }
 
+/** Reverses bboxKey; null for anything that isn't four numbers. */
+export function parseBBoxKey(key: string): BBox | null {
+  const numbers = key.split(',').map(Number);
+  return numbers.length === 4 && numbers.every(Number.isFinite) ? (numbers as BBox) : null;
+}
+
+// Keys are rounded to 0.1°, so compare with a little slack for float noise.
+const EPSILON = 1e-6;
+
+export function containsBBox(outer: BBox, inner: BBox): boolean {
+  return (
+    outer[0] <= inner[0] + EPSILON &&
+    outer[1] <= inner[1] + EPSILON &&
+    outer[2] >= inner[2] - EPSILON &&
+    outer[3] >= inner[3] - EPSILON
+  );
+}
+
+export function isInBBox(
+  [minLon, minLat, maxLon, maxLat]: BBox,
+  lat: number,
+  lon: number,
+): boolean {
+  return lon >= minLon && lon <= maxLon && lat >= minLat && lat <= maxLat;
+}
+
 function roundTo(value: number, places: number): number {
   const factor = 10 ** places;
   return Math.round(value * factor) / factor;

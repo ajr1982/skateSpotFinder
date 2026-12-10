@@ -1,5 +1,5 @@
 import type { BBox } from '@skate/shared';
-import { describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi, type Mock } from 'vitest';
 import { jsonResponse } from '../test-helpers.js';
 import { UpstreamError, type Fetch } from './http.js';
 import {
@@ -7,6 +7,7 @@ import {
   fetchSpots,
   normalizeOverpass,
   parseOverpassUrls,
+  RETRY_DELAY_MS,
 } from './overpass.js';
 
 describe('buildOverpassQuery', () => {
@@ -181,6 +182,8 @@ describe('fetchSpots', () => {
   const good = {
     elements: [{ type: 'node', id: 1, lat: 51.5, lon: -0.1, tags: { leisure: 'skatepark' } }],
   };
+  const sleep = vi.fn<(ms: number) => Promise<void>>(() => Promise.resolve());
+  beforeEach(() => sleep.mockClear());
   const htmlErrorPage = () =>
     new Response('<?xml version="1.0"?><html>runtime error</html>', {
       headers: { 'Content-Type': 'text/html' },
@@ -189,7 +192,7 @@ describe('fetchSpots', () => {
   it('only asks the first instance when it answers', async () => {
     const fetchFn = vi.fn<Fetch>().mockResolvedValue(jsonResponse(good));
 
-    await expect(fetchSpots(fetchFn, BBOX, URLS)).resolves.toHaveLength(1);
+    await expect(fetchSpots(fetchFn, BBOX, { urls: URLS, sleep })).resolves.toHaveLength(1);
     expect(fetchFn).toHaveBeenCalledTimes(1);
     expect(fetchFn.mock.calls[0]?.[0]).toBe(URLS[0]);
   });
@@ -210,7 +213,7 @@ describe('fetchSpots', () => {
       'https://5.example',
     ];
 
-    await expect(fetchSpots(fetchFn, BBOX, urls)).resolves.toHaveLength(1);
+    await expect(fetchSpots(fetchFn, BBOX, { urls, sleep })).resolves.toHaveLength(1);
     expect(fetchFn.mock.calls.map(([url]) => url)).toEqual(urls);
   });
 
@@ -220,24 +223,87 @@ describe('fetchSpots', () => {
       .mockResolvedValueOnce(jsonResponse({}, 502))
       .mockResolvedValueOnce(jsonResponse(good));
 
-    await fetchSpots(fetchFn, BBOX, URLS);
+    await fetchSpots(fetchFn, BBOX, { urls: URLS, sleep });
 
     const [first, second] = fetchFn.mock.calls.map(([, init]) => init?.body);
     expect(second).toBe(first);
   });
 
-  it('names every failed instance when all of them fail', async () => {
+  it('waits and goes through the list once more when every instance fails', async () => {
     const fetchFn = vi
       .fn<Fetch>()
       .mockResolvedValueOnce(jsonResponse({}, 504))
-      .mockResolvedValueOnce(htmlErrorPage())
-      .mockRejectedValueOnce(new TypeError('fetch failed'));
+      .mockResolvedValueOnce(jsonResponse({}, 504))
+      .mockResolvedValueOnce(jsonResponse({}, 504))
+      .mockResolvedValueOnce(jsonResponse(good));
 
-    const failure = fetchSpots(fetchFn, BBOX, URLS);
+    await expect(fetchSpots(fetchFn, BBOX, { urls: URLS, sleep })).resolves.toHaveLength(1);
+    expect(sleep).toHaveBeenCalledExactlyOnceWith(RETRY_DELAY_MS);
+    expect(fetchFn.mock.calls.map(([url]) => url)).toEqual([...URLS, URLS[0]]);
+  });
+
+  it('does not wait when an instance answers first time', async () => {
+    const fetchFn = vi
+      .fn<Fetch>()
+      .mockResolvedValueOnce(jsonResponse({}, 504))
+      .mockResolvedValueOnce(jsonResponse(good));
+
+    await fetchSpots(fetchFn, BBOX, { urls: URLS, sleep });
+
+    expect(sleep).not.toHaveBeenCalled();
+  });
+
+  it('names every failed instance when all of them fail twice', async () => {
+    const failRound = (fn: Mock<Fetch>) =>
+      fn
+        .mockResolvedValueOnce(jsonResponse({}, 504))
+        .mockResolvedValueOnce(htmlErrorPage())
+        .mockRejectedValueOnce(new TypeError('fetch failed'));
+    const fetchFn = failRound(failRound(vi.fn<Fetch>()));
+
+    const failure = fetchSpots(fetchFn, BBOX, { urls: URLS, sleep });
 
     await expect(failure).rejects.toThrow(UpstreamError);
     await expect(failure).rejects.toThrow(
       "https://a.example/api: https://a.example/api responded 504; https://b.example/api: https://b.example/api sent a response that isn't JSON; https://c.example/api: fetch failed",
     );
+    expect(fetchFn).toHaveBeenCalledTimes(6);
+    expect(sleep).toHaveBeenCalledOnce();
+  });
+
+  it('does not retry when an instance timed out', async () => {
+    const timeout = new DOMException('The operation was aborted due to timeout', 'TimeoutError');
+    const fetchFn = vi
+      .fn<Fetch>()
+      .mockRejectedValueOnce(timeout)
+      .mockResolvedValueOnce(jsonResponse({}, 504))
+      .mockResolvedValueOnce(jsonResponse({}, 504));
+
+    await expect(fetchSpots(fetchFn, BBOX, { urls: URLS, sleep })).rejects.toThrow(UpstreamError);
+    expect(fetchFn).toHaveBeenCalledTimes(3);
+    expect(sleep).not.toHaveBeenCalled();
+  });
+
+  it('runs each round through the limiter separately, pausing outside it', async () => {
+    const events: string[] = [];
+    const limit = async <T>(task: () => Promise<T>) => {
+      events.push('take slot');
+      try {
+        return await task();
+      } finally {
+        events.push('release slot');
+      }
+    };
+    sleep.mockImplementationOnce(async () => {
+      events.push('pause');
+    });
+    const fetchFn = vi
+      .fn<Fetch>()
+      .mockResolvedValueOnce(jsonResponse({}, 504))
+      .mockResolvedValueOnce(jsonResponse(good));
+
+    await fetchSpots(fetchFn, BBOX, { urls: [URLS[0] ?? ''], sleep, limit });
+
+    expect(events).toEqual(['take slot', 'release slot', 'pause', 'take slot', 'release slot']);
   });
 });
