@@ -2,7 +2,7 @@
 
 A map of skate parks and street spots near you, each with a live "should I skate?" score based on current and recent weather. Installable as a PWA. Built with free, keyless APIs (OpenStreetMap Overpass, Open-Meteo).
 
-**Live demo:** _coming soon: link added after the first deploy_
+**Live demo:** [skatespotfinder.pages.dev](https://skatespotfinder.pages.dev) (free plans: the first load after a quiet spell can take up to a minute while the API wakes)
 
 Search for a town or use your location to see skate spots from OpenStreetMap. Each spot gets a **Go / Maybe / Wait / No** score with a short reason (e.g. "Dry for 5h, light wind"), on the map and in a keyboard-friendly list sorted best first. Choose a spot for its details (surface, lighting, opening hours, distance, OSM link) and a 7-day hourly "best time" strip with the next good window. Save spots with a private note, or add your own spot that isn't on OSM. Saved spots work without an account (stored on the device), and signing in keeps them across devices. It installs as an app, and works offline with the spots, forecasts and map you last viewed.
 
@@ -157,22 +157,25 @@ For the selected spot, `scoreTimeline` (`shared/src/timeline.ts`) runs the same 
 
 ## Lighthouse
 
-Measured with Lighthouse 12 against the production build (`vite preview` plus the local API):
+Measured with Lighthouse 12 against the live site (median of three mobile runs):
 
-| Preset  | Performance | Accessibility | Best practices |
-| ------- | ----------- | ------------- | -------------- |
-| Mobile  | 89          | 100           | 93             |
-| Desktop | 99          | 100           | 96             |
+| Preset  | Performance | Accessibility | Best practices | SEO |
+| ------- | ----------- | ------------- | -------------- | --- |
+| Mobile  | 83          | 100           | 96             | 100 |
+| Desktop | 98          | 100           | 96             | 100 |
 
-- **Mobile performance is 1 point under the SPEC's 90 target locally.** `vite preview` has no CDN or Brotli; the live site's numbers will replace these after deploy.
+Against the local production build (`vite preview`) mobile performance was 89 and desktop 99.
+
+- **Mobile performance is under the SPEC's 90 target.** Lighthouse's mobile preset simulates a slow 4G phone. First paint is 2.1 s and the largest paint (the first map tiles) is about 4 s.
 - **The remaining mobile cost is the framework.** React DOM, Leaflet and TanStack Query make up most of the 140 KB (gzipped) bundle, and the first map tiles (the largest paint) can only load once it has run. The app's own views are under 10% of it, so lazy-loading them wasn't worth the focus-handling complexity. A `preconnect` to the tile server starts that connection early.
+- **Desktop best practices can lose points to Overpass.** A spots request that fails upstream (a 502) is logged by the browser as a console error, which Lighthouse counts.
 - **One best-practices audit is accepted.** "Serves images with appropriate resolution" flags the map tiles on high-density screens. OSM has no high-resolution tiles, and Leaflet's `detectRetina` would load four times as many, which is against the spirit of OSM's tile usage policy.
 
 ## Deploying
 
 Everything is on free plans. As far as I know none of them needs a card, but check when signing up. You need three accounts: [Turso](https://turso.tech), [Render](https://render.com) and [Cloudflare](https://dash.cloudflare.com).
 
-1. **Generate the proxy secret.** Run `openssl rand -base64 32` (the API needs at least 32 characters), and keep it for steps 3 and 4.
+1. **Generate the proxy secret.** Run `openssl rand -base64 32 | pbcopy` in your own terminal (the API needs at least 32 characters), and paste it in steps 3 and 4.
 2. **Turso (accounts database):**
    - Create a database (a region near your Render region).
    - Copy its URL (`libsql://…`) and create an auth token.
