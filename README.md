@@ -160,18 +160,18 @@ For the selected spot, `scoreTimeline` (`shared/src/timeline.ts`) runs the same 
 
 ## Lighthouse
 
-Measured with Lighthouse 12 against the live site (median of three mobile runs):
+Measured with Lighthouse 12 against the live site (median of three runs each; the range is in brackets):
 
 | Preset  | Performance | Accessibility | Best practices | SEO |
 | ------- | ----------- | ------------- | -------------- | --- |
-| Mobile  | 83          | 100           | 96             | 100 |
-| Desktop | 98          | 100           | 96             | 100 |
+| Mobile  | 85 (82–86)  | 100           | 96             | 100 |
+| Desktop | 91 (90–98)  | 100           | 100            | 100 |
 
 Against the local production build (`vite preview`) mobile performance was 89 and desktop 99.
 
-- **Mobile performance is under the SPEC's 90 target.** Lighthouse's mobile preset simulates a slow 4G phone. First paint is 2.1 s and the largest paint (the first map tiles) is about 4 s.
+- **Mobile performance is under the SPEC's 90 target.** Lighthouse's mobile preset simulates a slow 4G phone. On mobile, first paint is 2.1 s and the largest paint (the first map tiles) is about 3.7 s. Desktop varies run to run with network timing.
 - **The remaining mobile cost is the framework.** React DOM, Leaflet and TanStack Query make up most of the 140 KB (gzipped) bundle, and the first map tiles (the largest paint) can only load once it has run. The app's own views are under 10% of it, so lazy-loading them wasn't worth the focus-handling complexity. A `preconnect` to the tile server starts that connection early.
-- **Desktop best practices can lose points to Overpass.** A spots request that fails upstream (a 502) is logged by the browser as a console error, which Lighthouse counts.
+- **Best practices can lose points to upstream outages.** A spots request that fails upstream (a 502) is logged by the browser as a console error, which Lighthouse counts. That happened before the relay; with it, desktop scores 100.
 - **One best-practices audit is accepted.** "Serves images with appropriate resolution" flags the map tiles on high-density screens. OSM has no high-resolution tiles, and Leaflet's `detectRetina` would load four times as many, which is against the spirit of OSM's tile usage policy.
 
 ## Deploying
