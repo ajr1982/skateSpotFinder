@@ -28,6 +28,7 @@ flowchart LR
   subgraph CF["Cloudflare Pages"]
     Static["Static app"]
     Fn["Function: /api/* proxy"]
+    Relay["Function: /relay<br/>(outbound)"]
   end
   subgraph Render["Render (free)"]
     API["Fastify API"]
@@ -43,8 +44,9 @@ flowchart LR
   Fn -- "secret header + client IP" --> API
   API --> Cache
   API --> Turso
-  API --> OSM
-  API --> Meteo
+  API -- "secret header" --> Relay
+  Relay --> OSM
+  Relay --> Meteo
   UI -.-> SW
   SW --> Tiles
   UI --- QC
@@ -78,6 +80,7 @@ Optional server environment variables:
 | `PROXY_SECRET`       |                                           | Required in production: only requests carrying it are served (see Deploying)       |
 | `NODE_ENV`           |                                           | `production` marks the session cookie `Secure` (HTTPS) and requires `PROXY_SECRET` |
 | `OVERPASS_URL`       | `https://overpass-api.de/api/interpreter` | Overpass instance, or a comma-separated list tried in order (see Deploying)        |
+| `UPSTREAM_RELAY_URL` |                                           | Send upstream requests through the site's `/relay` Function (see Deploying)        |
 
 ## Tests and checks
 
@@ -185,7 +188,8 @@ Everything is on free plans. As far as I know none of them needs a card, but che
    - When asked, enter `PROXY_SECRET`, `TURSO_DATABASE_URL` and `TURSO_AUTH_TOKEN`.
    - Check `https://<service>.onrender.com/api/health` returns `{"status":"ok"}`.
    - Other paths should return 403 (only the proxy may call them).
-   - `render.yaml` also sets `OVERPASS_URL` to a list of public Overpass instances, because the main one (`overpass-api.de`) refuses connections from Render's shared addresses.
+   - Once the site is up (step 4), set `UPSTREAM_RELAY_URL` = `https://<site>.pages.dev/relay` and restart. The API then reaches Overpass and Open-Meteo through Cloudflare (see the decisions below).
+   - `render.yaml` also sets `OVERPASS_URL` to a list of public Overpass instances, so one being down doesn't stop the map. The main one (`overpass-api.de`) is last because it refused Render's own addresses; it may answer through the relay. A value set by hand in Render's dashboard wins over `render.yaml`, so keep the two the same. Any new instance must also be added to the relay's allowlist in `deploy/relay.ts` (a test checks this).
 4. **Cloudflare Pages (site):** choose Workers & Pages → Create → Pages → Connect to Git, then pick this repo.
    - **Build settings:** framework preset None, build command `npm run build`, output directory `client/dist`, root directory empty.
    - **Environment variables:**
@@ -200,7 +204,7 @@ Everything is on free plans. As far as I know none of them needs a card, but che
 
 - **Cold starts:** Render's free service sleeps after 15 minutes without traffic and takes up to a minute to wake. The page itself loads straight away from Cloudflare (or the service worker), and after 8 seconds the status line says the server is waking up.
 - **The cache disk is wiped:** Render's free disk is wiped on every restart, which only empties the upstream cache.
-- **The daily cap:** Cloudflare counts each `/api` request against Workers' free 100,000 requests a day. Past that, the Function is skipped (fail open), `/api` stops working, and `/api` gets the site's `index.html` instead. The app reports that as "The server is unavailable right now" rather than a parse error, until the limit resets at midnight UTC.
+- **The daily cap:** Cloudflare counts each `/api` and `/relay` request against Workers' free 100,000 requests a day (so does a refused one: a flood of junk requests could use it up). Past that, the Function is skipped (fail open), `/api` stops working, and `/api` gets the site's `index.html` instead. The app reports that as "The server is unavailable right now" rather than a parse error, until the limit resets at midnight UTC.
 
 ## Decisions and trade-offs
 
@@ -213,6 +217,7 @@ Everything is on free plans. As far as I know none of them needs a card, but che
 - **Concurrent requests for the same area share one upstream call.** A burst of map moves can't send duplicate queries to Overpass.
 - **Being a polite Overpass client.** At most two Overpass queries run at once (a small promise queue), because Overpass allows about two per IP address. After a failure, that area isn't retried for 60 s: requests get the stale copy (or the error) straight away instead of each waiting out a 45 s timeout. A busy Overpass can also answer HTTP 200 with an empty list and a "runtime error" remark. That counts as a failure, because caching it would show "no spots" for a day.
 - **Area cap.** Views wider than 0.5° are rejected (400) and the client shows "Zoom in" instead of asking. The limit lives in `shared`, so client and server agree.
+- **Upstream requests leave through Cloudflare, not Render.** Free Render services share outgoing addresses with every other free app on them. In practice Open-Meteo answered those addresses with 429 (its free quota is counted per address, and other apps had used it up) and the main Overpass instance refused connections from them. A second Pages Function, `/relay` (`deploy/relay.ts`), makes those requests from Cloudflare's much larger network instead. The API keeps all the logic (cache, retries, normalising) and only swaps its `fetch` for one that goes through the relay (`server/src/upstream/relay.ts`). The relay is not an open proxy: it needs the same shared secret as the API, only forwards to an exact list of upstream URLs, only relays GET and POST, drops all other headers, and doesn't follow redirects. Its own refusals carry an `x-relay-error` header, so the API's logs say "relay refused …" rather than blaming the upstream. Each relayed call counts against Cloudflare's 100,000 free requests a day, which the server cache keeps small. Moving to another free host wouldn't avoid the shared-address problem, and the ones that don't sleep need a card.
 - **One retry after a pause.** If every Overpass instance fails quickly, the server waits 5 s and goes through the list once more, because overloaded instances often recover within seconds. It doesn't retry after a timeout, which has already cost 45 s, and the pause doesn't hold one of the two Overpass slots. The pause is injected like the clock (`sleep` in `buildApp`), so tests don't wait.
 - **A list of Overpass instances, tried in order.** Public Overpass instances are volunteer-run, and on deploy day every one tried was down, overloaded or refusing Render: the main instance refused the connection, two others sent an HTML error page with status 200, and another timed out. So `OVERPASS_URL` takes a list, and anything other than valid JSON without an error remark moves on to the next instance. The cost is a slower worst case: if every instance times out, a request can wait 45 s per instance before the cached or error answer.
 - **Overpass timeouts.** The query gets 25 s on Overpass's side, and our HTTP request waits 45 s. When Overpass is busy the queue adds time, and a slow answer that still arrives gets cached instead of thrown away.
